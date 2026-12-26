@@ -99,8 +99,8 @@ use crate::{
     ResetThreadToDefaults, SaveThreadAsDefaults, ScrollOutputLineDown, ScrollOutputLineUp,
     ScrollOutputPageDown, ScrollOutputPageUp, ScrollOutputToBottom, ScrollOutputToNextMessage,
     ScrollOutputToPreviousMessage, ScrollOutputToTop, SendImmediately, SendNextQueuedMessage,
-    ToggleFastMode, ToggleProfileSelector, ToggleSteerFirstQueuedMessage, ToggleThinkingEffortMenu,
-    ToggleThinkingMode, UndoLastReject,
+    ToggleFastMode, ToggleProfileSelector, ToggleSideChat, ToggleSteerFirstQueuedMessage,
+    ToggleThinkingEffortMenu, ToggleThinkingMode, UndoLastReject,
 };
 
 const STOPWATCH_THRESHOLD: Duration = Duration::from_secs(30);
@@ -113,6 +113,8 @@ mod attach_files;
 mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
+mod side_chat;
+mod starting_message;
 mod stop_confirmation;
 mod subagent_card;
 mod subagent_side_view;
@@ -888,6 +890,9 @@ pub struct ConversationView {
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
     subagent_layout: subagent_side_view::SubagentLayout,
+    side_chat: Option<Entity<side_chat::SideChat>>,
+    is_side_chat_open: bool,
+    starting_message: starting_message::StartingMessage,
     /// Another view took over the chat, so its session must stay open when this one goes.
     was_moved: bool,
     /// Set when this view took over a chat, whose history is then as complete as it was.
@@ -908,6 +913,9 @@ pub(crate) struct MovedConversation {
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     context_chips: Entity<context_chips::ContextChips>,
+    side_chat: Option<Entity<side_chat::SideChat>>,
+    is_side_chat_open: bool,
+    starting_text: starting_message::StartingText,
     history_unavailable: bool,
 }
 
@@ -999,12 +1007,15 @@ impl ConversationView {
             saved_submissions: std::mem::take(&mut self.saved_submissions),
             pending_selections: std::mem::take(&mut self.pending_selections),
             context_chips: self.context_chips.clone(),
+            side_chat: self.side_chat.take(),
+            is_side_chat_open: std::mem::take(&mut self.is_side_chat_open),
+            starting_text: self.starting_message.take(cx),
             history_unavailable,
         }
     }
 
     /// Has to be called right after the view was made, before it attaches to the thread.
-    pub(crate) fn move_in(&mut self, moved: MovedConversation) {
+    pub(crate) fn move_in(&mut self, moved: MovedConversation, cx: &mut Context<Self>) {
         if moved.thread.is_some() {
             self.moved_history_unavailable = Some(moved.history_unavailable);
         }
@@ -1012,6 +1023,10 @@ impl ConversationView {
         self.saved_submissions = moved.saved_submissions;
         self.pending_selections = moved.pending_selections;
         self.context_chips = moved.context_chips;
+        self.side_chat = moved.side_chat;
+        self.is_side_chat_open = moved.is_side_chat_open;
+        self.adopt_side_chat(cx);
+        self.starting_message.restore(moved.starting_text, cx);
     }
 
     pub(crate) fn has_saved_input(&self) -> bool {
@@ -1334,6 +1349,9 @@ impl ConversationView {
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
             subagent_layout: Default::default(),
+            side_chat: None,
+            is_side_chat_open: false,
+            starting_message: starting_message::StartingMessage::new(window, cx),
             was_moved: false,
             moved_history_unavailable: None,
             _subscriptions: subscriptions,
@@ -1707,11 +1725,9 @@ impl ConversationView {
 
                         if this.has_pending_selections() {
                             current.update(cx, |thread, cx| {
-                                thread.message_editor.update(cx, |editor, cx| {
-                                    for selection in std::mem::take(&mut this.pending_selections) {
-                                        editor.insert_selections(selection, window, cx);
-                                    }
-                                });
+                                for selection in std::mem::take(&mut this.pending_selections) {
+                                    thread.add_selection(selection, window, cx);
+                                }
                             });
                         }
 
@@ -1742,6 +1758,7 @@ impl ConversationView {
                         if let Some(recovery) = this.recovery.take() {
                             this.saved_submissions.extend(recovery.submissions);
                         }
+                        this.deliver_starting_message(window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -4025,20 +4042,25 @@ impl ConversationView {
     ) {
         if let Some(active_thread) = self.active_thread() {
             active_thread.update(cx, |thread, cx| {
-                thread.message_editor.update(cx, |editor, cx| {
-                    editor.insert_dragged_files(paths, added_worktrees, window, cx);
-                    editor.focus_handle(cx).focus(window, cx);
-                })
+                thread.add_paths(paths, added_worktrees, window, cx);
+            });
+        } else {
+            self.context_chips.update(cx, |context_chips, cx| {
+                context_chips.add_paths(paths, added_worktrees, cx);
             });
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn added_context_count(&self, cx: &App) -> usize {
+        self.context_chips.read(cx).added_count()
     }
 
     pub(crate) fn has_pending_selections(&self) -> bool {
         !self.pending_selections.is_empty()
     }
 
-    /// Inserts the selected text into the message editor or the message being
-    /// edited, if any. Queues the selection until an editor is available.
+    /// Adds the selected text to the next message, or to the message being edited, if any. Queues the selection until an editor is available.
     pub(crate) fn insert_selection(
         &mut self,
         selection: AgentContextSelection,
@@ -4047,9 +4069,7 @@ impl ConversationView {
     ) {
         if let Some(active_thread) = self.active_thread() {
             active_thread.update(cx, |thread, cx| {
-                thread.active_editor(cx).update(cx, |editor, cx| {
-                    editor.insert_selections(selection, window, cx);
-                })
+                thread.add_selection(selection, window, cx);
             });
         } else {
             self.pending_selections.push(selection);
@@ -4195,7 +4215,13 @@ impl ConversationView {
     pub(crate) fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
         self.active_thread()
             .map(|thread| thread.read(cx).activation_focus_handle(cx))
-            .unwrap_or_else(|| self.focus_handle.clone())
+            .unwrap_or_else(|| {
+                if self.is_loading() {
+                    self.starting_message.focus_handle(cx)
+                } else {
+                    self.focus_handle.clone()
+                }
+            })
     }
 }
 
@@ -4233,33 +4259,14 @@ impl Render for ConversationView {
         let active_thread_renders_request_elicitations =
             self.active_thread_renders_request_elicitations();
         let content = match &self.server_state {
-            ServerState::Loading { .. } => {
-                let label_text = self
-                    .loading_status
-                    .clone()
-                    .unwrap_or_else(|| "Loading…".into());
-                v_flex()
-                    .flex_1()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Label::new(label_text).color(Color::Muted).with_animation(
-                            "loading-agent-label",
-                            Animation::new(Duration::from_secs(2))
-                                .repeat()
-                                .with_easing(pulsating_between(0.3, 0.7)),
-                            |label, delta| label.alpha(delta),
-                        ),
-                    )
-                    .into_any()
-            }
+            ServerState::Loading { .. } => self.render_starting(cx),
             ServerState::LoadError { error: e, .. } => v_flex()
                 .flex_1()
                 .size_full()
                 .items_center()
                 .justify_end()
                 .child(self.render_load_error(e, window, cx))
+                .children(self.render_unsent_starting_message(cx))
                 .into_any(),
             ServerState::Connected(ConnectedServerState {
                 connection,
@@ -4293,6 +4300,9 @@ impl Render for ConversationView {
 
         v_flex()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                this.toggle_side_chat(window, cx);
+            }))
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.measure_panel_width(cx))
@@ -4606,6 +4616,7 @@ pub(crate) mod tests {
     use crate::thread_metadata_store::ThreadMetadataStore;
 
     use super::*;
+    use claude_completion::SideChatEvent;
 
     #[test]
     fn test_thread_error_protocol_codes_preserve_context_and_data() {
@@ -9760,8 +9771,9 @@ pub(crate) mod tests {
             assert!(active.read(cx).thread.read(cx).entries().is_empty());
         });
         let editor = message_editor(&conversation_view, cx);
-        let (contents, _) = editor
-            .update(cx, |editor, cx| editor.contents(true, cx))
+        let thread_view = active_thread(&conversation_view, cx);
+        let (contents, _) = thread_view
+            .update(cx, |view, cx| view.resolve_message_contents(&editor, cx))
             .await
             .expect("pending selections must resolve after retry");
         let [
@@ -10184,8 +10196,10 @@ pub(crate) mod tests {
             assert!(active.read(cx).thread.read(cx).entries().is_empty());
         });
 
-        let (contents, _) = message_editor(&conversation_view, cx)
-            .update(cx, |editor, cx| editor.contents(true, cx))
+        let editor = message_editor(&conversation_view, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let (contents, _) = thread_view
+            .update(cx, |view, cx| view.resolve_message_contents(&editor, cx))
             .await
             .expect("pending selection must resolve after authentication");
         let [acp_v2::ContentBlock::Resource(selection)] = contents.as_slice() else {
@@ -11398,6 +11412,214 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(rows, 1);
+    }
+
+    #[gpui::test]
+    async fn test_messages_written_while_the_agent_starts_are_sent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Response".into()),
+        )]);
+        let (server, fail) = FlakyAgentServer::new(connection);
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+
+        let write = |text: &str, cx: &mut VisualTestContext| {
+            conversation_view.update_in(cx, |view, window, cx| {
+                view.activation_focus_handle(cx).focus(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+        };
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.retry_connection(window, cx);
+            assert!(view.is_loading());
+            view.activation_focus_handle(cx).focus(window, cx);
+        });
+        // Nothing may run in between, because the stub is ready at once.
+        conversation_view.update_in(cx, |view, _, cx| {
+            view.write_starting_message_for_test("first", true, cx);
+            view.write_starting_message_for_test("second", true, cx);
+            view.write_starting_message_for_test("still typing", false, cx);
+            assert!(view.is_loading());
+        });
+        cx.run_until_parked();
+
+        let thread_view = active_thread(&conversation_view, cx);
+        thread_view.read_with(cx, |view, cx| {
+            let sent = view
+                .thread
+                .read(cx)
+                .entries()
+                .iter()
+                .filter_map(|entry| entry.user_message())
+                .map(|message| message.content.to_markdown(cx))
+                .collect::<Vec<_>>();
+            assert_eq!(sent, ["first\n\nsecond"]);
+            assert_eq!(view.message_editor.read(cx).text(cx), "still typing");
+        });
+
+        // The real message box has the focus now.
+        write("!", cx);
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.message_editor.read(cx).text(cx), "still typing!");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_messages_are_kept_when_the_agent_does_not_start(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (server, fail) = FlakyAgentServer::new(StubAgentConnection::new());
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        assert!(cx.debug_bounds("starting-message-box").is_none());
+
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.retry_connection(window, cx);
+            view.write_starting_message_for_test("waits", true, cx);
+        });
+        cx.run_until_parked();
+        assert!(conversation_view.read_with(cx, |view, _| view.has_load_error()));
+        assert!(cx.debug_bounds("waiting-message").is_some());
+
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        let sent = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .entries()
+                .iter()
+                .any(|entry| entry.user_message().is_some())
+        });
+        assert!(sent);
+    }
+
+    #[gpui::test]
+    async fn test_side_chat_stays_out_of_the_main_chat(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Fix it", cx).await;
+
+        // The stub isn't Claude, so there is nobody to answer.
+        conversation_view.update_in(cx, |view, window, cx| {
+            assert!(!view.can_open_side_chat(cx));
+            view.toggle_side_chat(window, cx);
+            assert!(!view.is_side_chat_open());
+        });
+
+        let agent_id = conversation_view.read_with(cx, |view, _| view.agent.agent_id());
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let servers = json!({ agent_id.0.to_string(): {
+                        "type": "custom", "command": "node", "env": { "CLAUDE_CONFIG_DIR": "/work" }
+                    }});
+                    settings.agent_servers = serde_json::from_value(servers).ok();
+                });
+            });
+        });
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.show_side_chat(Some("a quote".into()), window, cx);
+            assert!(view.is_side_chat_open());
+        });
+        // The bar for selected text asks this while the thread view is drawn.
+        active_thread(&conversation_view, cx)
+            .update(cx, |view, cx| assert!(view.can_ask_in_side_chat(cx)));
+        cx.run_until_parked();
+        let is_beside = conversation_view.read_with(cx, |view, _| view.is_side_chat_beside());
+        assert_eq!(cx.debug_bounds("side-chat-beside").is_some(), is_beside);
+        assert_eq!(cx.debug_bounds("side-chat-card").is_some(), !is_beside);
+
+        let side_chat = conversation_view
+            .read_with(cx, |view, _| view.open_side_chat().cloned())
+            .expect("side chat");
+        side_chat.update(cx, |side_chat, cx| {
+            side_chat.ask_for_test("Why?", cx);
+            for event in [
+                SideChatEvent::MessageStarted,
+                SideChatEvent::Text("Let me look.".into()),
+                SideChatEvent::ToolUsed("Read".into()),
+                SideChatEvent::MessageStarted,
+                SideChatEvent::Text("Because".into()),
+                SideChatEvent::Text(" of this.".into()),
+                SideChatEvent::Answered { error: None },
+            ] {
+                side_chat.receive_for_test(event, cx);
+            }
+            assert_eq!(
+                side_chat.last_answer_for_test(cx),
+                Some(("Let me look.\n\nBecause of this.".to_string(), true))
+            );
+        });
+        cx.run_until_parked();
+
+        let entries = active_thread(&conversation_view, cx)
+            .read_with(cx, |view, cx| view.thread.read(cx).entries().len());
+        assert_eq!(entries, 2, "only the message and its reply");
+
+        // Closing hides it, and opening it again shows the same questions.
+        conversation_view.update_in(cx, |view, window, cx| view.toggle_side_chat(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("side-chat-input").is_none());
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.toggle_side_chat(window, cx);
+            assert_eq!(view.open_side_chat(), Some(&side_chat));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_long_attachment_stays_inside_its_message(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let name = format!("Screenshot{}.png", "-long".repeat(100));
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        let message = vec![
+            acp_v2::ContentBlock::ResourceLink(acp_v2::ResourceLink::new(
+                name.clone(),
+                format!("file:///project/{name}"),
+            )),
+            " \nCheck this".into(),
+        ];
+        thread
+            .update(cx, |thread, cx| thread.send(message, cx))
+            .await
+            .expect("prompt should succeed");
+        cx.run_until_parked();
+
+        let bubble = cx.debug_bounds("user-message-bubble-0").expect("bubble");
+        let chip = cx.debug_bounds("mention-chip").expect("chip");
+        assert!(chip.size.width > bubble.size.width / 2.);
+        assert!(chip.left() > bubble.left());
+        assert!(chip.right() < bubble.right());
+
+        let message_editor = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.entry_view_state
+                .read(cx)
+                .entry(0)
+                .and_then(|entry| entry.message_editor())
+                .cloned()
+                .expect("message editor")
+        });
+        let rows = message_editor.update_in(cx, |message_editor, window, cx| {
+            message_editor.editor().update(cx, |editor, cx| {
+                editor.snapshot(window, cx).max_point().row().0 + 1
+            })
+        });
+        assert_eq!(rows, 2, "the space after the chip must not wrap");
     }
 
     #[gpui::test]
@@ -17784,10 +18006,9 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
 
-        let text =
-            message_editor(&conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx));
-        assert!(text.contains("notes.txt"), "missing the file: {text}");
-        assert!(text.contains("folder"), "missing the folder: {text}");
+        let added =
+            conversation_view.read_with(cx, |view, cx| view.context_chips.read(cx).added_count());
+        assert_eq!(added, 2, "the file and the folder");
         project.read_with(cx, |project, cx| {
             assert_eq!(project.visible_worktrees(cx).count(), 0);
         });
@@ -18120,14 +18341,86 @@ pub(crate) mod tests {
 
         message_editor.read_with(cx, |editor, cx| {
             let text = editor.text(cx);
-            let expected_txt = String::from("Can you review this snippet selection ");
-
-            assert_eq!(text, expected_txt);
-        })
+            assert_eq!(text, "Can you review this snippet ");
+        });
+        conversation_view.read_with(cx, |view, cx| {
+            assert_eq!(view.context_chips.read(cx).added_count(), 1);
+        });
     }
 
     #[gpui::test]
-    async fn test_editor_selection_is_sent_once(cx: &mut TestAppContext) {
+    async fn test_files_are_added_above_the_message_and_read_when_sent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Response".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let (project, fs) = conversation_view.read_with(cx, |view, cx| {
+            (view.project.clone(), view.project.read(cx).fs().clone())
+        });
+        let fs = fs.as_fake();
+        fs.insert_tree(
+            util::path!("/added"),
+            json!({ "one.txt": "old", "folder": { "two.txt": "two" } }),
+        )
+        .await;
+        let (worktree, _) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(util::path!("/added"), true, cx)
+            })
+            .await
+            .expect("worktree");
+        cx.run_until_parked();
+        let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+        let paths = ["one.txt", "folder"]
+            .map(|path| ProjectPath {
+                worktree_id,
+                path: util::rel_path::rel_path(path).into(),
+            })
+            .to_vec();
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.insert_dragged_files(paths.clone(), Vec::new(), window, cx);
+            view.insert_dragged_files(paths, Vec::new(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("added-context-chip").is_some());
+        let thread_view = active_thread(&conversation_view, cx);
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.message_editor.read(cx).text(cx), "");
+            assert!(!view.is_message_empty(cx), "files can be sent without text");
+        });
+
+        fs.insert_file(util::path!("/added/one.txt"), b"new".to_vec())
+            .await;
+        cx.run_until_parked();
+        thread_view.update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+
+        thread_view.read_with(cx, |view, cx| {
+            let thread = view.thread.read(cx);
+            let message = thread
+                .entries()
+                .iter()
+                .find_map(|entry| entry.user_message())
+                .expect("the message should have been sent");
+            let blocks = message.content.source_blocks();
+            assert!(format!("{blocks:?}").contains("new"), "{blocks:?}");
+            assert_eq!(
+                blocks
+                    .iter()
+                    .filter(|block| !matches!(block, acp_v2::ContentBlock::Text(_)))
+                    .count(),
+                2
+            );
+        });
+        assert!(cx.debug_bounds("added-context-chip").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_only_added_context_is_sent(cx: &mut TestAppContext) {
         init_test(cx);
 
         fn send_and_count_selections(
@@ -18208,21 +18501,75 @@ pub(crate) mod tests {
             .expect("the workspace should be open");
         cx.run_until_parked();
 
+        let suggests = |cx: &mut VisualTestContext| {
+            conversation_view.read_with(cx, |view, cx| {
+                view.context_chips.read(cx).suggests_selection(cx)
+            })
+        };
+        let add_selection = |cx: &mut VisualTestContext| {
+            let workspace = workspace.upgrade().expect("the workspace should be open");
+            conversation_view.update_in(cx, |view, window, cx| {
+                let selection = workspace
+                    .update(cx, |workspace, cx| {
+                        AgentContextSource::from_active(workspace, cx)?
+                            .read_selection(workspace, false, cx)
+                    })
+                    .expect("something is selected");
+                view.insert_selection(selection, window, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        // A selection is only offered.
         select(&editor, 8..15, cx);
+        assert!(suggests(cx));
         assert_eq!(
             send_and_count_selections("first", &connection, &thread_view, cx),
-            1
-        );
-        assert_eq!(
-            send_and_count_selections("second", &connection, &thread_view, cx),
             0
         );
 
-        select(&editor, 4..5, cx);
+        // Several can be added, but not the same one twice. Each is sent once.
+        add_selection(cx);
+        add_selection(cx);
+        assert!(!suggests(cx));
+        select(&editor, 0..5, cx);
+        assert!(suggests(cx));
+        add_selection(cx);
+        assert_eq!(
+            send_and_count_selections("second", &connection, &thread_view, cx),
+            2
+        );
         assert_eq!(
             send_and_count_selections("third", &connection, &thread_view, cx),
+            0
+        );
+        assert!(!suggests(cx), "it was just sent");
+
+        // A stray character isn't offered, but can still be added.
+        select(&editor, 4..5, cx);
+        assert!(!suggests(cx));
+        add_selection(cx);
+        assert_eq!(
+            send_and_count_selections("fourth", &connection, &thread_view, cx),
             1
         );
+
+        // Neither is a match of the find bar.
+        select(&editor, 8..10, cx);
+        assert!(suggests(cx));
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let found = snapshot.anchor_before(MultiBufferOffset(4))
+                ..snapshot.anchor_after(MultiBufferOffset(9));
+            editor.highlight_background(
+                editor::HighlightKey::BufferSearchHighlights,
+                &[found],
+                |_, theme| theme.colors().search_match_background,
+                cx,
+            );
+        });
+        select(&editor, 4..9, cx);
+        assert!(!suggests(cx));
     }
 
     #[gpui::test]

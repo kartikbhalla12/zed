@@ -6,7 +6,7 @@ use crate::{
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
-use std::{cell::RefCell, path::Path};
+use std::{borrow::Cow, cell::RefCell, path::Path};
 
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
@@ -1635,7 +1635,7 @@ impl ThreadView {
     /// Resolves the message editor's contents into content blocks. For profiles
     /// that do not enable any tools, directory mentions are expanded to inline
     /// file contents since the agent can't read files on its own.
-    fn resolve_message_contents(
+    pub(crate) fn resolve_message_contents(
         &self,
         message_editor: &Entity<MessageEditor>,
         cx: &mut App,
@@ -1654,7 +1654,7 @@ impl ThreadView {
         });
         let contents =
             message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx));
-        self.with_selection_context(message_editor, contents, cx)
+        self.with_added_context(message_editor, contents, cx)
     }
 
     pub fn current_model_id(&self, cx: &App) -> Option<String> {
@@ -2394,7 +2394,7 @@ impl ThreadView {
         let thread = &self.thread;
         let message_editor = self.message_editor.clone();
 
-        let is_editor_empty = message_editor.read(cx).is_empty(cx);
+        let is_editor_empty = self.is_message_empty(cx);
         let is_generating = thread.read(cx).status() == ThreadStatus::Generating;
 
         if is_editor_empty {
@@ -6901,7 +6901,7 @@ impl ThreadView {
 
     fn render_send_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let message_editor = self.message_editor.read(cx);
-        let is_editor_empty = message_editor.is_empty(cx);
+        let is_editor_empty = self.is_message_empty(cx);
         let focus_handle = message_editor.focus_handle(cx);
 
         let is_generating = self.thread.read(cx).status() == ThreadStatus::Generating;
@@ -12145,6 +12145,8 @@ impl ThreadView {
             let (abs_path, fragment) = abs_path
                 .split_once('#')
                 .map_or((abs_path, None), |(path, fragment)| (path, Some(fragment)));
+            let abs_path = file_uri_path(abs_path, project.read(cx).path_style(cx));
+            let abs_path = abs_path.as_ref();
 
             let path_label = if let Some(project_path) = project
                 .read(cx)
@@ -12770,7 +12772,7 @@ impl ThreadView {
             ThreadError::RateLimitExceeded { provider } => self.render_error_callout(
                 "Rate Limit Reached",
                 format!(
-                    "{provider}'s rate limit was reached. Zed will retry automatically. \
+                    "{provider}'s rate limit was reached. Kade will retry automatically. \
                     You can also wait a moment and try again."
                 )
                 .into(),
@@ -12781,7 +12783,7 @@ impl ThreadView {
             ThreadError::ServerOverloaded { provider } => self.render_error_callout(
                 "Provider Unavailable",
                 format!(
-                    "{provider}'s servers are temporarily unavailable. Zed will retry \
+                    "{provider}'s servers are temporarily unavailable. Kade will retry \
                     automatically. If the problem persists, check the provider's status page."
                 )
                 .into(),
@@ -12801,7 +12803,7 @@ impl ThreadView {
             ThreadError::StreamError { provider } => self.render_error_callout(
                 "Connection Interrupted",
                 format!(
-                    "The connection to {provider}'s API was interrupted. Zed will retry \
+                    "The connection to {provider}'s API was interrupted. Kade will retry \
                     automatically. If the problem persists, check your network connection."
                 )
                 .into(),
@@ -12853,7 +12855,7 @@ impl ThreadView {
                 "API Error",
                 format!(
                     "{provider}'s API returned an unexpected error. \
-                    If the problem persists, try switching models or restarting Zed."
+                    If the problem persists, try switching models or restarting Kade."
                 )
                 .into(),
                 true,
@@ -14344,6 +14346,7 @@ impl Render for ThreadView {
             .when(!self.is_beside_chat(cx), |this| {
                 this.children(self.render_request_elicitations(cx))
             })
+            .children(self.render_side_chat_card(cx))
             .child(self.render_message_editor(window, cx))
     }
 }
@@ -14628,6 +14631,17 @@ fn markdown_plan_heading(source: &str) -> Option<&str> {
             && !heading.is_empty())
         .then_some(heading)
     })
+}
+
+/// The path of a `file://` link. Windows puts a slash before the drive, as in `/C:/project/a.rs`.
+fn file_uri_path(path: &str, path_style: PathStyle) -> Cow<'_, str> {
+    if path_style.is_windows()
+        && let Some(mention) = MentionUri::parse(&format!("file://{path}"), path_style).log_err()
+        && let Some(abs_path) = mention.abs_path()
+    {
+        return Cow::Owned(abs_path.to_string_lossy().into_owned());
+    }
+    Cow::Borrowed(path)
 }
 
 fn file_link_parts(input: &str, path_style: PathStyle) -> Option<(&str, Option<&str>)> {
@@ -15006,6 +15020,18 @@ mod tests {
         ] {
             assert_eq!(file_link_parts(input, PathStyle::Unix), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn test_file_uri_path() {
+        assert_eq!(
+            file_uri_path("/C:/my%20project/src/a.rs", PathStyle::Windows),
+            "C:\\my project\\src\\a.rs"
+        );
+        assert_eq!(
+            file_uri_path("/home/me/my%20project/a.rs", PathStyle::Unix),
+            "/home/me/my%20project/a.rs"
+        );
     }
 
     #[test]

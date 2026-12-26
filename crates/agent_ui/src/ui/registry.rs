@@ -105,7 +105,7 @@ fn search_input(editor: &Entity<Editor>, cx: &App) -> Div {
     key_context.add("BufferSearchBar");
     let font = &ThemeSettings::get_global(cx).ui_font;
     let style = EditorStyle {
-        background: cx.theme().colors().editor_background,
+        background: cx.theme().system().transparent,
         local_player: cx.theme().players().local(),
         text: TextStyle {
             color: if editor.read(cx).read_only(cx) {

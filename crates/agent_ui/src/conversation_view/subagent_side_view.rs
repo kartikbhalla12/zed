@@ -46,6 +46,10 @@ fn arrange(
 }
 
 impl ConversationView {
+    pub(super) fn is_wide(&self) -> bool {
+        SubagentPlacement::for_width(self.subagent_layout.width) == SubagentPlacement::BesideChat
+    }
+
     pub(super) fn subagent_beside(&self) -> Option<&acp_v2::SessionId> {
         self.subagent_layout.beside.as_ref()
     }
@@ -91,7 +95,11 @@ impl ConversationView {
         if width <= Pixels::ZERO {
             return;
         }
+        let was_wide = self.is_wide();
         self.subagent_layout.width = Some(width);
+        if was_wide != self.is_wide() && self.is_side_chat_open() {
+            cx.notify();
+        }
         let chat_had_focus = self
             .root_thread_view()
             .is_some_and(|view| view.focus_handle(cx).contains_focused(window, cx));
@@ -144,7 +152,12 @@ impl ConversationView {
         active_view: &Entity<ThreadView>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(subagent_view) = self.subagent_beside_view() else {
+        let (selector, side_view) = if let Some(subagent_view) = self.subagent_beside_view() {
+            ("subagent-side-view", subagent_view.into_any_element())
+        } else if let Some(side_chat) = self.open_side_chat().filter(|_| self.is_side_chat_beside())
+        {
+            ("side-chat-side-view", side_chat.clone().into_any_element())
+        } else {
             return active_view.clone().into_any_element();
         };
         div()
@@ -154,13 +167,13 @@ impl ConversationView {
             .child(div().flex_1().min_w_0().h_full().child(active_view.clone()))
             .child(
                 div()
-                    .debug_selector(|| "subagent-side-view".into())
+                    .debug_selector(move || selector.into())
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .border_l_1()
                     .border_color(cx.theme().colors().border)
-                    .child(subagent_view),
+                    .child(side_view),
             )
             .into_any_element()
     }

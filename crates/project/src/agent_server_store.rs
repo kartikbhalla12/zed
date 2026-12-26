@@ -28,7 +28,9 @@ use util::{ResultExt as _, debug_panic};
 
 use crate::ProjectEnvironment;
 use crate::agent_registry_store::{AgentRegistryStore, RegistryAgent, RegistryTargetConfig};
-use crate::claude_executable::{ClaudeExecutable, is_claude_adapter};
+use crate::claude_executable::{
+    ClaudeExecutable, claude_adapter_package, is_claude_adapter, watch_for_new_versions,
+};
 pub use crate::registry_archive::InstallationLease as AgentInstallationLease;
 use crate::registry_archive::{self, ArchiveSpec, sanitize_path_component};
 use crate::registry_npm::NpmPackageSpec;
@@ -399,6 +401,7 @@ impl AgentServerStore {
                             Box::new(LocalCustomAgent {
                                 command: command.clone(),
                                 project_environment: project_environment.clone(),
+                                managed_resources: managed_resources.clone(),
                                 fs: fs.clone(),
                                 new_version_available_tx: None,
                             }) as Box<dyn ExternalAgentServer>,
@@ -1232,18 +1235,29 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
         let managed_resources = self.managed_resources.clone();
         let project_environment = self.project_environment.downgrade();
         let registry_id = self.registry_id.clone();
+        let runs_own_claude = *registry_id == *CLAUDE_AGENT_ID;
+        let claude_fs = self.fs.clone();
+        // The store reports new adapter versions to whatever sender this agent holds, so give it
+        // one that the task below passes on along with new versions of Claude Code.
+        let version_channels = if runs_own_claude {
+            self.new_version_available_tx.take().map(|connection_tx| {
+                let (adapter_tx, adapter_rx) = watch::channel(None);
+                self.new_version_available_tx = Some(adapter_tx);
+                (connection_tx, adapter_rx)
+            })
+        } else {
+            None
+        };
         let package = self.package.clone();
         let args = self.args.clone();
         let distribution_env = self.distribution_env.clone();
         let settings_env = self.settings_env.clone();
 
         cx.spawn(async move |cx| {
-            let mut env = project_environment
-                .update(cx, |project_environment, cx| {
-                    project_environment.default_environment(cx)
-                })?
-                .await
-                .unwrap_or_default();
+            // Loads in the background while the agent is checked, because both are slow.
+            let env = project_environment.update(cx, |project_environment, cx| {
+                project_environment.default_environment(cx)
+            })?;
 
             let install_dir = paths::external_agents_dir()
                 .join("registry")
@@ -1260,10 +1274,28 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
                 .ensure_installed(install_dir, fs, &managed_resources, bill, cx)
                 .await?;
 
+            let mut env = env.await.unwrap_or_default();
             env.extend(node_runtime::npm_command_env(&installed.node_binary));
             env.extend(distribution_env);
             env.extend(extra_env);
             env.extend(settings_env);
+            if runs_own_claude {
+                let executable =
+                    ClaudeExecutable::configure(claude_fs.as_ref(), &mut env, paths::home_dir())
+                        .await;
+                if let Some((connection_tx, adapter_rx)) = version_channels {
+                    // Detached because the connection outlives this agent's entry. The task ends
+                    // when the connection's receiver is dropped.
+                    cx.background_spawn(watch_for_new_versions(
+                        executable,
+                        Some(adapter_rx),
+                        claude_fs,
+                        connection_tx,
+                        cx.background_executor().clone(),
+                    ))
+                    .detach();
+                }
+            }
 
             let mut command_args = vec![installed.executable.to_string_lossy().into_owned()];
             command_args.extend(args);
@@ -1316,6 +1348,7 @@ fn bounded_npm_package_spec(package_spec: &str) -> Result<NpmPackageSpec<'_>> {
 
 struct LocalCustomAgent {
     project_environment: Entity<ProjectEnvironment>,
+    managed_resources: Entity<ManagedResourceStore>,
     command: AgentServerCommand,
     fs: Arc<dyn Fs>,
     new_version_available_tx: Option<watch::Sender<Option<String>>>,
@@ -1330,18 +1363,42 @@ impl ExternalAgentServer for LocalCustomAgent {
     ) -> Task<Result<ResolvedAgentServerCommand>> {
         let mut command = self.command.clone();
         let project_environment = self.project_environment.downgrade();
+        let managed_resources = self.managed_resources.clone();
         let fs = self.fs.clone();
         let new_version_available_tx = self.new_version_available_tx.take();
         cx.spawn(async move |cx| {
-            let mut env = project_environment
-                .update(cx, |project_environment, cx| {
-                    project_environment.default_environment(cx)
-                })?
-                .await
-                .unwrap_or_default();
+            // Loads in the background while the adapter is checked, because both are slow.
+            let env = project_environment.update(cx, |project_environment, cx| {
+                project_environment.default_environment(cx)
+            })?;
+            let is_claude = is_claude_adapter(&command);
+            // Accounts work without Node.js this way. `npx` is also a script on Windows, which
+            // the default script policy blocks.
+            let adapter = match claude_adapter_package(&command) {
+                Some((package, package_args)) => {
+                    // Not the folder of the automatic account, which can need another version.
+                    let install_dir = paths::external_agents_dir()
+                        .join("custom")
+                        .join("npx")
+                        .join(sanitize_path_component(CLAUDE_AGENT_ID));
+                    let bill = managed_resources::ResourceExecutionBill {
+                        root: managed_resources::ExecutionBillRoot::AgentServer {
+                            name: CLAUDE_AGENT_ID.into(),
+                        },
+                        reasoning: vec!["Set up the Claude agent".into()],
+                        source: Some(project_environment.entity_id()),
+                    };
+                    let installed = bounded_npm_package_spec(&package)?
+                        .ensure_installed(install_dir, fs.clone(), &managed_resources, bill, cx)
+                        .await?;
+                    Some((installed, package_args))
+                }
+                None => None,
+            };
+            let mut env = env.await.unwrap_or_default();
             env.extend(command.env.take().unwrap_or_default());
             env.extend(extra_env);
-            let claude_executable = if is_claude_adapter(&command) {
+            let claude_executable = if is_claude {
                 ClaudeExecutable::configure(fs.as_ref(), &mut env, paths::home_dir()).await
             } else {
                 None
@@ -1357,6 +1414,20 @@ impl ExternalAgentServer for LocalCustomAgent {
                     cx.background_executor().clone(),
                 ))
                 .detach();
+            }
+            if let Some((installed, package_args)) = adapter {
+                for (name, value) in node_runtime::npm_command_env(&installed.node_binary) {
+                    // Windows ignores the case, so `Path` and `PATH` would be the same variable.
+                    if !env
+                        .keys()
+                        .any(|existing| existing.eq_ignore_ascii_case(&name))
+                    {
+                        env.insert(name, value);
+                    }
+                }
+                command.path = installed.node_binary;
+                command.args = vec![installed.executable.to_string_lossy().into_owned()];
+                command.args.extend(package_args);
             }
             command.env = Some(env);
             command.args.extend(extra_args);

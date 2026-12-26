@@ -99,8 +99,13 @@ impl RenderOnce for MentionCrease {
             px(window.line_height().into()) - px(1.),
         ));
 
-        ButtonLike::new(self.id)
-            .style(ButtonStyle::Outlined)
+        // The theme's element colors can be the same as the message bubble around the chip, so its
+        // colors come from the text, which stands out from any background.
+        let text_color = cx.theme().colors().text;
+
+        let button = ButtonLike::new(self.id)
+            .style(ButtonStyle::OutlinedCustom(text_color.opacity(0.12)))
+            .can_shrink()
             .size(ButtonSize::Compact)
             .height(button_height)
             .selected_style(ButtonStyle::Tinted(TintColor::Accent))
@@ -115,6 +120,7 @@ impl RenderOnce for MentionCrease {
             )
             .child(
                 h_flex()
+                    .min_w_0()
                     .pb_px()
                     .gap_1()
                     .font(buffer_font)
@@ -124,7 +130,14 @@ impl RenderOnce for MentionCrease {
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .child(self.label.clone())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .child(self.label.clone()),
+                    )
                     .map(|this| {
                         if is_loading {
                             this.with_animation(
@@ -148,7 +161,14 @@ impl RenderOnce for MentionCrease {
                         this.tooltip(Tooltip::text(tooltip_text))
                     })
                 }
-            })
+            });
+
+        h_flex()
+            .debug_selector(|| "mention-chip".into())
+            .min_w_0()
+            .rounded_sm()
+            .bg(text_color.opacity(0.08))
+            .child(button)
     }
 }
 

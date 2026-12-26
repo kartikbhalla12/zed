@@ -35,6 +35,12 @@
 /script/node_modules
 /snap
 /zed.xcworkspace
+
+# Left behind by script/bundle-windows.ps1
+/conpty/
+/inno/
+/Microsoft.Windows.Console.ConPTY.*.nupkg
+
 DerivedData/
 Packages
 xcuserdata/

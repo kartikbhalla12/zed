@@ -1143,6 +1143,9 @@ impl TerminalBuilder {
             }
 
             insert_zed_terminal_env(&mut env, &version);
+            if !is_remote_terminal {
+                github_cli::add_to_environment(&mut env);
+            }
 
             #[derive(Default)]
             struct ShellParams {

@@ -1,0 +1,133 @@
+# Builds the Kade installer for Windows and the DMG for Macs with an Apple chip.
+# Runs for tags that start with "build-", or by hand once this file is on the default branch.
+name: Build Kade
+
+on:
+  push:
+    tags:
+      - build-*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-kade-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  # The runners have little memory and disk space.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Put the build folder on the drive with the most space
+        run: &windows_target |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Free
+          $drive = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending | Select-Object -First 1
+          $folder = Join-Path $drive.Root 'kade-target'
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          New-Item -ItemType Junction -Path target -Target $folder | Out-Null
+      - name: Generate the license list
+        run: ./script/generate-licenses.ps1
+      - name: Build
+        env:
+          ZED_RELEASE_CHANNEL: dev
+          RELEASE_CHANNEL: dev
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $visualStudio = & $vswhere -latest -products * -property installationPath
+          & "$visualStudio\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --package github_cli --target x86_64-pc-windows-msvc
+      - name: Package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path crates/zed/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          Set-Content target/x86_64-pc-windows-msvc/release/version.txt $version
+          ./script/bundle-windows.ps1 -PrebuiltDev
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Kade-x86_64.exe
+          path: target/Kade-x86_64.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  mac:
+    name: Mac DMG
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Prepare the tools
+        run: &mac_tools |
+          df -h /
+          rustup show
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Build and package
+        run: ./script/bundle-mac aarch64-apple-darwin
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Kade-aarch64.dmg
+          path: target/aarch64-apple-darwin/release/Zed-aarch64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  checks:
+    name: Checks (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Windows
+            runner: windows-2025
+          - system: Mac
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      PACKAGES: --package command_palette --package which_key --package paths --package cli --package install_cli
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Put the build folder on the drive with the most space
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: *windows_target
+      - name: Prepare the tools
+        if: runner.os == 'macOS'
+        run: *mac_tools
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Tests
+        shell: bash
+        run: cargo test --no-fail-fast $PACKAGES
+      - name: Clippy
+        if: success() || failure()
+        shell: bash
+        run: cargo clippy $PACKAGES --all-targets -- --deny warnings

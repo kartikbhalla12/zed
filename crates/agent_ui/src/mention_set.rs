@@ -193,29 +193,6 @@ impl MentionSet {
         self.mentions.values().map(|(uri, _)| uri.clone()).collect()
     }
 
-    /// Whether the message already has this selection, with the same content.
-    pub(crate) fn contains_selection(
-        &self,
-        selection_uri: &MentionUri,
-        selected_text: impl FnOnce() -> String,
-    ) -> bool {
-        let mut matching_tasks = self
-            .mentions
-            .values()
-            .filter(|(uri, _)| uri == selection_uri)
-            .map(|(_, task)| task)
-            .peekable();
-        if matching_tasks.peek().is_none() {
-            return false;
-        }
-        let selected_text = selected_text();
-        matching_tasks.any(|task| match task.clone().now_or_never() {
-            Some(Ok(Mention::Text { content, .. })) => content == selected_text,
-            Some(Ok(Mention::Link)) => true,
-            _ => false,
-        })
-    }
-
     pub fn mention_uri_for_crease(&self, crease_id: &CreaseId) -> Option<MentionUri> {
         self.mentions.get(crease_id).map(|(uri, _)| uri.clone())
     }
@@ -1209,6 +1186,7 @@ pub(crate) fn insert_crease_for_mention(
         );
         let placeholder = FoldPlaceholder {
             render,
+            fit_to_editor: true,
             merge_adjacent: false,
             ..Default::default()
         };
@@ -1252,6 +1230,7 @@ pub(crate) fn crease_for_mention(
             workspace,
             editor_entity,
         ),
+        fit_to_editor: true,
         merge_adjacent: false,
         ..Default::default()
     };
@@ -1487,10 +1466,13 @@ impl Render for LoadingContext {
                 this.tooltip(tooltip_text)
             })
             .when_some(self.image.clone(), |this, image_task| {
+                let label = self.label.clone();
                 this.image_preview(move |_, cx| {
+                    let label = label.clone();
                     let image = image_task.peek().cloned().transpose().ok().flatten();
                     let image_task = image_task.clone();
                     cx.new::<ImageHover>(|cx| ImageHover {
+                        label,
                         image,
                         _task: cx.spawn(async move |this, cx| {
                             if let Ok(image) = image_task.clone().await {
@@ -1510,6 +1492,7 @@ impl Render for LoadingContext {
 }
 
 struct ImageHover {
+    label: SharedString,
     image: Option<Arc<Image>>,
     _task: Task<()>,
 }
@@ -1521,6 +1504,13 @@ impl Render for ImageHover {
                 .p_1p5()
                 .elevation_2(cx)
                 .child(gpui::img(image).h_auto().max_w_96().rounded_sm())
+                .child(
+                    div().pt_1().max_w_96().child(
+                        Label::new(self.label.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
                 .into_any_element()
         } else {
             gpui::Empty.into_any_element()

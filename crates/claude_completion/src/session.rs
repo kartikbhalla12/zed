@@ -290,12 +290,16 @@ impl std::fmt::Display for SignedOut {
 impl std::error::Error for SignedOut {}
 
 pub(crate) fn claude_program() -> Result<PathBuf> {
-    which::which("claude")
+    // On Windows, a real executable is preferred over npm's `claude.cmd`, which can't be given
+    // every argument.
+    let executable_name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    which::which(&executable_name)
         .ok()
         .or_else(|| {
-            let fallback = paths::home_dir().join(".local/bin/claude");
+            let fallback = paths::home_dir().join(".local/bin").join(&executable_name);
             fallback.exists().then_some(fallback)
         })
+        .or_else(|| which::which("claude").ok())
         .context("Claude Code is not installed: `claude` was not found")
 }
 
@@ -310,7 +314,7 @@ fn spawn(config_dir: Option<&str>, model: &str, purpose: Purpose) -> Result<util
 }
 
 /// Runs `claude` with the account's own login.
-fn claude_command(program: &Path, config_dir: Option<&str>) -> Command {
+pub(crate) fn claude_command(program: &Path, config_dir: Option<&str>) -> Command {
     let mut command = new_command(program);
     // An inherited `ANTHROPIC_API_KEY` would bill the API instead of using the chosen login.
     for (name, _) in std::env::vars_os() {

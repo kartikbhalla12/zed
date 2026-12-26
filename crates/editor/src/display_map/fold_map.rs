@@ -4,7 +4,10 @@ use super::{
     Highlights,
     inlay_map::{InlayBufferRows, InlayChunks, InlayEdit, InlayOffset, InlayPoint, InlaySnapshot},
 };
-use gpui::{AnyElement, App, ElementId, HighlightStyle, Pixels, SharedString, Stateful, Window};
+use gpui::{
+    AnyElement, App, ElementId, HighlightStyle, ParentElement as _, Pixels, SharedString, Stateful,
+    Styled as _, Window,
+};
 use language::{Edit, HighlightId, LanguageAwareStyling, Point};
 use multi_buffer::{
     Anchor, AnchorRangeExt, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot,
@@ -28,6 +31,8 @@ pub struct FoldPlaceholder {
     pub render: Arc<dyn Send + Sync + Fn(FoldId, Range<Anchor>, &mut App) -> AnyElement>,
     /// If true, the element is constrained to the shaped width of an ellipsis.
     pub constrain_width: bool,
+    /// If true, the element is never wider than the editor's text area.
+    pub fit_to_editor: bool,
     /// If true, merges the fold with an adjacent one.
     pub merge_adjacent: bool,
     /// Category of the fold. Useful for carefully removing from overlapping folds.
@@ -42,6 +47,7 @@ impl Default for FoldPlaceholder {
         Self {
             render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
             constrain_width: true,
+            fit_to_editor: false,
             merge_adjacent: true,
             type_tag: None,
             collapsed_text: None,
@@ -75,6 +81,7 @@ impl FoldPlaceholder {
         Self {
             render: Arc::new(|_id, _range, _cx| gpui::Empty.into_any_element()),
             constrain_width: true,
+            fit_to_editor: false,
             merge_adjacent: true,
             type_tag: None,
             collapsed_text: None,
@@ -97,6 +104,7 @@ impl PartialEq for FoldPlaceholder {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.render, &other.render)
             && self.constrain_width == other.constrain_width
+            && self.fit_to_editor == other.fit_to_editor
             && self.collapsed_text == other.collapsed_text
     }
 }
@@ -596,11 +604,22 @@ impl FoldMap {
                                     renderer: ChunkRenderer {
                                         id: ChunkRendererId::Fold(fold.id),
                                         render: Arc::new(move |cx| {
-                                            (fold.placeholder.render)(
+                                            let element = (fold.placeholder.render)(
                                                 fold_id,
                                                 fold.range.0.clone(),
                                                 cx.context,
-                                            )
+                                            );
+                                            if !fold.placeholder.fit_to_editor {
+                                                return element;
+                                            }
+                                            // Without room for the space that usually follows, that
+                                            // space would wrap and leave an empty line.
+                                            let space = cx.window.rem_size();
+                                            gpui::div()
+                                                .flex()
+                                                .max_w((cx.max_width - space).max(Pixels::ZERO))
+                                                .child(element)
+                                                .into_any_element()
                                         }),
                                         constrain_width: fold.placeholder.constrain_width,
                                         measured_width: self.snapshot.fold_width(&fold_id),

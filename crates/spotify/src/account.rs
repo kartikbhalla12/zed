@@ -1,7 +1,7 @@
 use crate::{
     library::{self, LibraryList, SavedLibrary},
     player_popover::Tab,
-    web_api::{Library, LoginEnded, Pkce, WebApi, authorize_url},
+    web_api::{Library, LoginEnded, NeedsPremium, Pkce, WebApi, authorize_url},
 };
 use anyhow::{Context as _, Result, ensure};
 use db::kvp::KeyValueStore;
@@ -74,6 +74,8 @@ pub(crate) enum Login {
 
 pub(crate) struct Account {
     login: Login,
+    /// Only known once Spotify has refused something.
+    needs_premium: bool,
     client_id: SharedString,
     cache: Cache,
     login_task: Option<Task<()>>,
@@ -97,6 +99,7 @@ impl Account {
             .unwrap_or_default();
         let account = cx.new(|_| Self {
             login: Login::Unknown,
+            needs_premium: false,
             client_id: client_id.into(),
             cache: Cache::default(),
             login_task: None,
@@ -109,6 +112,16 @@ impl Account {
 
     pub fn login(&self) -> &Login {
         &self.login
+    }
+
+    /// Whether the user is logged in, but Spotify only lets Premium accounts do the rest.
+    pub fn needs_premium(&self) -> bool {
+        self.needs_premium && matches!(self.login, Login::LoggedIn(_))
+    }
+
+    pub fn set_needs_premium(&mut self, cx: &mut Context<Self>) {
+        self.needs_premium = true;
+        cx.notify();
     }
 
     pub fn list(&self, tab: Tab) -> Option<&LibraryList> {
@@ -397,6 +410,9 @@ impl Account {
 
     /// Logs out if `error` says that Spotify no longer accepts the login.
     pub fn handle_error(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        if error.is::<NeedsPremium>() {
+            self.set_needs_premium(cx);
+        }
         if error.is::<LoginEnded>() && matches!(self.login, Login::LoggedIn(_)) {
             self.end_session(Some(error.to_string().into()), cx);
         }
@@ -435,6 +451,7 @@ impl Account {
             }
         }));
         let api = WebApi::new(cx.http_client(), client_id, refresh_token, sender);
+        self.needs_premium = false;
         self.set_login(Login::LoggedIn(api), cx);
     }
 

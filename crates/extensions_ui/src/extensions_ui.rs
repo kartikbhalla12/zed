@@ -927,7 +927,7 @@ impl ExtensionsPage {
         EditorElement::new(
             editor,
             EditorStyle {
-                background: cx.theme().colors().editor_background,
+                background: cx.theme().system().transparent,
                 local_player: cx.theme().players().local(),
                 text: text_style,
                 ..Default::default()

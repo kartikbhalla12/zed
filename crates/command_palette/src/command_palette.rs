@@ -71,7 +71,11 @@ pub fn normalize_action_query(input: &str) -> String {
         result.push(normalized_char);
     }
 
-    result
+    // Zed's name for these commands is still what people know and find in its documentation.
+    match result.strip_prefix("zed:") {
+        Some(command) => format!("kade:{command}"),
+        None => result,
+    }
 }
 
 impl CommandPalette {
@@ -862,6 +866,10 @@ impl PickerDelegate for CommandPaletteDelegate {
 }
 
 pub fn humanize_action_name(name: &str) -> String {
+    // Only the shown name changes, so that keymaps from Zed still work.
+    if let Some(name) = name.strip_prefix("zed::") {
+        return humanize_action_name(&format!("kade::{name}"));
+    }
     let chars = name.chars().collect::<Vec<_>>();
     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
     let mut result = String::with_capacity(capacity);
@@ -971,6 +979,10 @@ mod tests {
             humanize_action_name("agent::OpenProjectAGENTS.mdRules"),
             "agent: open project AGENTS.md rules"
         );
+        assert_eq!(
+            humanize_action_name("zed::OpenSettings"),
+            "kade: open settings"
+        );
         assert_eq!(humanize_action_name("editor::OpenURL"), "editor: open URL");
         assert_eq!(
             humanize_action_name("editor::OpenURLParser"),
@@ -980,6 +992,14 @@ mod tests {
 
     #[test]
     fn test_normalize_query() {
+        assert_eq!(
+            normalize_action_query("zed::OpenSettings"),
+            "kade:OpenSettings"
+        );
+        assert_eq!(
+            normalize_action_query("zed: open settings"),
+            humanize_action_name("zed::OpenSettings")
+        );
         assert_eq!(
             normalize_action_query("editor: backspace"),
             "editor: backspace"

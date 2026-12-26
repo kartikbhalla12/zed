@@ -180,7 +180,15 @@ pub const SPECIFIC_OVERRIDES_KEYMAP_PATH: &str = "keymaps/specific-overrides-mac
 pub const SPECIFIC_OVERRIDES_KEYMAP_PATH: &str = "keymaps/specific-overrides.json";
 
 pub fn initial_user_settings_content() -> Cow<'static, str> {
-    asset_str::<SettingsAssets>("settings/initial_user_settings.json")
+    let content = asset_str::<SettingsAssets>("settings/initial_user_settings.json");
+    // Only on Windows so far. The Mac keeps the theme it always started with.
+    if cfg!(windows) {
+        content
+            .replace("\"One Dark\"", "\"Kade Mocha Dark\"")
+            .into()
+    } else {
+        content
+    }
 }
 
 pub fn initial_server_settings_content() -> Cow<'static, str> {

@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Kade</title>
+<script>
+    const report = (type, value) => window.ipc.postMessage(JSON.stringify({ type, value }));
+    let player;
+    let waitingForToken = [];
+
+    window.kade = {
+        setToken(token) {
+            for (const use of waitingForToken.splice(0)) use(token);
+        },
+        run(command, value) {
+            player?.[command](value).catch((error) => report("playback_error", String(error?.message)));
+        },
+    };
+
+    function toTrack(state) {
+        const track = state?.track_window?.current_track;
+        if (!track) return null;
+        return {
+            is_playing: !state.paused,
+            is_shuffling: state.shuffle,
+            position_seconds: state.position / 1000,
+            duration_milliseconds: state.duration,
+            uri: track.uri,
+            name: track.name,
+            artist: (track.artists ?? []).map((artist) => artist.name).join(", "),
+            album: track.album?.name ?? "",
+            cover_url: track.album?.images?.[0]?.url ?? null,
+        };
+    }
+
+    window.onSpotifyWebPlaybackSDKReady = () => {
+        player = new Spotify.Player({
+            name: "Kade",
+            volume: 1,
+            getOAuthToken: (use) => {
+                waitingForToken.push(use);
+                report("token_needed");
+            },
+        });
+        player.addListener("ready", ({ device_id }) => report("ready", device_id));
+        player.addListener("not_ready", () => report("not_ready"));
+        player.addListener("player_state_changed", (state) => report("state", toTrack(state)));
+        for (const name of ["initialization_error", "authentication_error", "account_error", "playback_error"]) {
+            player.addListener(name, ({ message }) => report(name, String(message)));
+        }
+        player.connect();
+    };
+</script>
+<script
+    src="https://sdk.scdn.co/spotify-player.js"
+    onerror="report('initialization_error', 'the player could not be loaded')"
+></script>

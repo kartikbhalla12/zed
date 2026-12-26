@@ -206,6 +206,7 @@
   {
     "context": "AgentPanel",
     "bindings": {
+      "shift-alt-s": "agent::ToggleSideChat",
       "ctrl-n": "agent::NewThread",
       "ctrl-alt-c": "agent::OpenSettings",
       "shift-alt-i": "agent::ToggleOptionsMenu",
@@ -327,6 +328,15 @@
       "ctrl-'": "agent::CycleThinkingEffort",
       "ctrl-alt-.": "agent::ToggleFastMode",
       "ctrl-alt-]": "agent::CycleResponseSpeed",
+    },
+  },
+  {
+    "context": "SideChat > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agent::Chat",
+      "shift-enter": "editor::Newline",
+      "escape": "menu::Cancel",
     },
   },
   {

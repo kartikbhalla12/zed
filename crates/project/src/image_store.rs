@@ -156,7 +156,7 @@ pub fn project_image_source(project: WeakEntity<Project>, path: ProjectPath) -> 
 
 impl ImageItem {
     pub fn compute_metadata_from_bytes(image_bytes: &[u8]) -> Result<ImageMetadata> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if is_heif_container(image_bytes) {
             return Ok(ImageMetadata {
                 file_size: image_bytes.len() as u64,
@@ -968,21 +968,21 @@ impl LocalImageStore {
 }
 
 /// Photo formats that only the system can decode.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const SYSTEM_DECODED_EXTENSIONS: &[&str] = &["heic", "heif", "avif"];
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const SYSTEM_DECODED_EXTENSIONS: &[&str] = &[];
 
 /// Turns the photo formats that phones use into one that gpui can draw.
 fn convert_system_decoded_image(content: Vec<u8>) -> anyhow::Result<Vec<u8>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if is_heif_container(&content) {
         return convert_to_tiff(&content);
     }
     Ok(content)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn is_heif_container(content: &[u8]) -> bool {
     const BRANDS: &[&[u8]] = &[
         b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis",
@@ -1037,6 +1037,62 @@ fn convert_to_tiff(content: &[u8]) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(destination.finalize(), "the photo could not be converted");
         Ok(output.to_vec())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn convert_to_tiff(content: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use windows::{
+        Graphics::Imaging::{
+            BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
+            ColorManagementMode, ExifOrientationMode,
+        },
+        Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
+    };
+
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(content)?;
+    writer.StoreAsync()?.join()?;
+    stream.Seek(0)?;
+    let decode = || -> windows::core::Result<(u32, u32, Vec<u8>)> {
+        let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+        let pixels = decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Rgba8,
+                BitmapAlphaMode::Straight,
+                &BitmapTransform::new()?,
+                ExifOrientationMode::RespectExifOrientation,
+                ColorManagementMode::ColorManageToSRgb,
+            )?
+            .join()?
+            .DetachPixelData()?
+            .to_vec();
+        Ok((
+            decoder.OrientedPixelWidth()?,
+            decoder.OrientedPixelHeight()?,
+            pixels,
+        ))
+    };
+    // Windows gives the same reason for a damaged photo and a missing decoder.
+    let (width, height, pixels) = decode().with_context(|| {
+        let is_avif = content
+            .get(8..12)
+            .is_some_and(|brand| brand.starts_with(b"avi"));
+        format!(
+            "Windows could not decode this photo. It may need \"HEIF Image Extensions\" and \
+             \"{}\" from the Microsoft Store",
+            if is_avif {
+                "AV1 Video Extension"
+            } else {
+                "HEVC Video Extensions"
+            }
+        )
+    })?;
+    let image = image::RgbaImage::from_raw(width, height, pixels)
+        .context("the photo has an invalid size")?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut output, image::ImageFormat::Tiff)?;
+    Ok(output.into_inner())
 }
 
 pub fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
@@ -1102,6 +1158,40 @@ mod system_decoded_tests {
         assert!(!is_heif_container(&std::fs::read(&png)?));
         assert!(!is_heif_container(b"\0\0\0\x18ftypmp42"));
         assert!(convert_to_tiff(b"not a photo").is_err());
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod system_decoded_tests {
+    use super::*;
+
+    /// Windows can't write HEIC photos without an extra decoder, so this uses a PNG, which takes
+    /// the same way.
+    #[test]
+    fn test_converts_photos() -> anyhow::Result<()> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(64, 32, |x, _| {
+            if x < 32 {
+                image::Rgba([200, 30, 30, 255])
+            } else {
+                image::Rgba([30, 30, 200, 255])
+            }
+        })
+        .write_to(&mut png, image::ImageFormat::Png)?;
+
+        let converted = convert_to_tiff(png.get_ref())?;
+        let image = image::load_from_memory(&converted)?.to_rgba8();
+        assert_eq!(image.dimensions(), (64, 32));
+        assert_eq!(image.get_pixel(5, 5).0, [200, 30, 30, 255]);
+        assert_eq!(image.get_pixel(60, 5).0, [30, 30, 200, 255]);
+        create_gpui_image(converted)?;
+
+        assert!(is_heif_container(b"\0\0\0\x18ftypheic"));
+        assert!(is_heif_container(b"\0\0\0\x18ftypavif"));
+        assert!(!is_heif_container(b"\0\0\0\x18ftypmp42"));
+        let error = convert_to_tiff(b"\0\0\0\x18ftypavif").expect_err("there is no photo");
+        assert!(error.to_string().contains("AV1 Video Extension"));
         Ok(())
     }
 }

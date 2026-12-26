@@ -1,5 +1,6 @@
 mod login;
 mod session;
+mod side_chat;
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 pub use session::{ActivityPeriod, PlanLimit, PlanUsage, WeeklyShare};
 use session::{Purpose, Reply, Request};
 use settings::{Settings as _, SettingsStore};
+pub use side_chat::{SideChatEvent, SideChatOptions, SideChatSession};
 use ui::{Button, ButtonStyle, prelude::*};
 use util::ResultExt as _;
 use workspace::{

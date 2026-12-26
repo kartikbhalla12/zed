@@ -855,7 +855,7 @@ impl ConfigureContextServerModal {
                 EditorElement::new(
                     editor,
                     EditorStyle {
-                        background: cx.theme().colors().editor_background,
+                        background: cx.theme().system().transparent,
                         local_player: cx.theme().players().local(),
                         text: text_style,
                         syntax: cx.theme().syntax().clone(),
@@ -1038,7 +1038,7 @@ impl ConfigureContextServerModal {
                     .child(div().flex_1().child(EditorElement::new(
                         &self.secret_editor,
                         EditorStyle {
-                            background: cx.theme().colors().editor_background,
+                            background: cx.theme().system().transparent,
                             local_player: cx.theme().players().local(),
                             text: text_style,
                             syntax: cx.theme().syntax().clone(),
@@ -1225,7 +1225,7 @@ fn wait_for_context_server(
                 Err(Arc::from("Context server store was dropped"))
             }
             futures::future::Either::Right(_) => Err(Arc::from(format!(
-                "Timed out waiting for context server `{}` to start. Check the Zed log for details.",
+                "Timed out waiting for context server `{}` to start. Check the Kade log for details.",
                 context_server_id_for_timeout
             ))),
         }

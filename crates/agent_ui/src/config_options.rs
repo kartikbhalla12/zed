@@ -135,12 +135,38 @@ impl ConfigOptionsView {
 
     /// The model this session runs on, as its agent names it.
     pub(crate) fn current_model_name(&self) -> Option<String> {
-        let option = self
-            .config_options
+        model_name(&self.model_option()?)
+    }
+
+    /// The models to choose from, with the values that select them.
+    pub(crate) fn models(&self) -> Vec<(String, SharedString)> {
+        let Some(option) = self.model_option() else {
+            return Vec::new();
+        };
+        let acp::SessionConfigKind::Select(select) = &option.kind else {
+            return Vec::new();
+        };
+        select_values(&select.options)
+            .into_iter()
+            .map(|value| {
+                let name = described_name(&value).unwrap_or_else(|| value.name.clone());
+                (value.value.0.to_string(), name.into())
+            })
+            .collect()
+    }
+
+    pub(crate) fn current_model(&self) -> Option<String> {
+        match self.model_option()?.kind {
+            acp::SessionConfigKind::Select(select) => Some(select.current_value.0.to_string()),
+            _ => None,
+        }
+    }
+
+    fn model_option(&self) -> Option<acp::SessionConfigOption> {
+        self.config_options
             .config_options()
             .into_iter()
-            .find(|option| option.category == Some(acp::SessionConfigOptionCategory::Model))?;
-        model_name(&option)
+            .find(|option| option.category == Some(acp::SessionConfigOptionCategory::Model))
     }
 
     pub(crate) fn mode_control(&self) -> Option<AnyElement> {
@@ -775,14 +801,18 @@ fn model_name(option: &acp::SessionConfigOption) -> Option<String> {
     let Some(current) = current else {
         return Some(select.current_value.0.to_string());
     };
-    let described = current
+    Some(described_name(&current).unwrap_or(current.name))
+}
+
+fn described_name(value: &ConfigOptionValue) -> Option<String> {
+    value
         .description
         .as_deref()
-        .filter(|_| select.current_value.0.as_ref() == DEFAULT_VALUE)
+        .filter(|_| value.value.0.as_ref() == DEFAULT_VALUE)
         .and_then(|description| description.split(" · ").next())
         .map(str::trim)
-        .filter(|name| !name.is_empty() && name.split_whitespace().count() <= 3);
-    Some(described.map_or(current.name, str::to_string))
+        .filter(|name| !name.is_empty() && name.split_whitespace().count() <= 3)
+        .map(str::to_string)
 }
 
 fn truncate_value_name(value_name: &str) -> String {

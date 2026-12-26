@@ -13,6 +13,7 @@ use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone, Utc};
 use gpui::{AsyncApp, Instant, SharedString, Task};
 use project::AgentId;
 use ui::{AgentThreadStatus, ChatStatus};
+use util::paths::SanitizedPath;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// Agents choose the page size, so both the pages and the sessions need a limit.
@@ -286,6 +287,14 @@ fn sessions_in_folder(sessions: Vec<AgentSessionInfo>, folder: &Path) -> Vec<Age
     sessions
 }
 
+fn real_folder(folder: PathBuf) -> PathBuf {
+    match std::fs::canonicalize(&folder) {
+        // Windows adds `\\?\` in front, which the paths that Claude records don't have.
+        Ok(real_folder) => SanitizedPath::new(&real_folder).as_path().to_path_buf(),
+        Err(_) => folder,
+    }
+}
+
 pub(crate) async fn list_sessions(
     list: Rc<dyn AgentSessionList>,
     folder: PathBuf,
@@ -294,12 +303,7 @@ pub(crate) async fn list_sessions(
     // Claude records the real path of a folder that was opened through a symlink.
     let folder = cx
         .background_executor()
-        .spawn(async move {
-            match std::fs::canonicalize(&folder) {
-                Ok(real_folder) => real_folder,
-                Err(_) => folder,
-            }
-        })
+        .spawn(async move { real_folder(folder) })
         .await;
     let mut sessions = Vec::new();
     let mut cursor: Option<String> = None;
@@ -418,6 +422,14 @@ mod tests {
         ] {
             assert_eq!(chat_timestamp(time, now, &Utc).as_ref(), expected);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_real_folder_has_no_verbatim_prefix() {
+        let folder = real_folder(std::env::temp_dir());
+        assert!(folder.is_dir());
+        assert!(!folder.to_string_lossy().starts_with(r"\\?\"), "{folder:?}");
     }
 
     #[test]

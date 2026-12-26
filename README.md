@@ -7,7 +7,7 @@
 
 <h1 align="center">Kade</h1>
 
-<p align="center">A fast, Claude-first code editor for macOS, built on <a href="https://github.com/zed-industries/zed">Zed</a>.</p>
+<p align="center">A fast, Claude-first code editor for macOS and Windows, built on <a href="https://github.com/zed-industries/zed">Zed</a>.</p>
 
 ![Kade with a file open next to a Claude chat](./docs/kade/screenshot-chat.png)
 
@@ -48,7 +48,9 @@ Kade can use VS Code's shortcuts, plus a few of its own for chats, projects and 
 
 ## Download
 
-Kade is free. It needs a Mac with Apple Silicon and a Claude account. Install [Claude Code](https://code.claude.com/docs) too, for completions and the usage display.
+Kade is free. It needs a Claude account, and a Mac with Apple Silicon or a PC with 64-bit Windows 10 or 11. Install [Claude Code](https://code.claude.com/docs) too, for completions and the usage display.
+
+### macOS
 
 1. Download the DMG from the [latest release](https://github.com/kartikbhalla12/kade/releases/latest), open it and drag Kade to Applications.
 2. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.
@@ -56,17 +58,26 @@ Kade is free. It needs a Mac with Apple Silicon and a Claude account. Install [C
 
 You only do this once for each version. If macOS says that Kade is damaged, run `xattr -dr com.apple.quarantine /Applications/Kade.app` and open it again.
 
-That's all. Kade uses the Claude login you already have. If you aren't signed in yet, the first chat offers it.
+### Windows
+
+1. Download the installer, `Kade-x86_64.exe`, from the [latest release](https://github.com/kartikbhalla12/kade/releases/latest) and run it.
+2. Windows can show "Windows protected your PC", because the installer isn't signed with a paid certificate. Click **More info**, then **Run anyway**.
+
+To update, run the installer of the new version. Photos from iPhones and AVIF photos need extensions from the Microsoft Store, and Kade tells you which.
+
+### First start
+
+Kade uses the Claude login you already have. If you aren't signed in yet, the first chat offers it.
 
 ## Build it
 
-You can also build Kade yourself. It is only used and tested on macOS.
+You can also build Kade yourself, on macOS or Windows.
 
 1. Install [Claude Code](https://code.claude.com/docs) and sign in.
-2. Install the [macOS build requirements](./docs/src/development/macos.md).
+2. Install the build requirements for [macOS](./docs/src/development/macos.md) or [Windows](./docs/src/development/windows.md).
 3. Run `cargo run --release`.
 
-Kade keeps its settings in `~/.config/zed-fork`, separate from Zed's.
+Kade keeps its settings separate from Zed's: in `~/.config/zed-fork` on macOS, and in `%APPDATA%\Kade` on Windows.
 
 ## Using more than one Claude account
 
@@ -74,10 +85,9 @@ For example, one Claude for work and one for personal projects. With a single ac
 
 ### Add an account
 
-1. Install [Node.js](https://nodejs.org), which extra accounts need.
-2. Click the Claude icon in the status bar and choose **Add Another Claude Account…**.
-3. Type a name, such as Work. It shows as "Claude Work".
-4. Sign in on Claude's own page. Kade never sees your password.
+1. Click the Claude icon in the status bar and choose **Add Another Claude Account…**.
+2. Type a name, such as Work. It shows as "Claude Work".
+3. Sign in on Claude's own page. Kade never sees your password.
 
 Repeat this for as many accounts as you like. The login you already had stays, and is called "Claude".
 

@@ -1043,6 +1043,7 @@ impl Editor {
                         .into_any()
                 }),
                 constrain_width: false,
+                fit_to_editor: false,
                 merge_adjacent: false,
                 type_tag: Some(type_id),
                 collapsed_text: None,

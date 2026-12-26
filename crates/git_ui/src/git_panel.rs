@@ -10930,7 +10930,7 @@ pub(crate) fn git_commit_editor_style(font_size: gpui::Pixels, cx: &App) -> Edit
     let settings = ThemeSettings::get_global(cx);
 
     EditorStyle {
-        background: cx.theme().colors().editor_background,
+        background: cx.theme().system().transparent,
         local_player: cx.theme().players().local(),
         text: TextStyle {
             color: cx.theme().colors().text,
@@ -16674,8 +16674,10 @@ mod tests {
         } else {
             "Ctrl-G Ctrl-G"
         };
+        // On Windows, Fetch also has a shortcut that works everywhere.
+        let fetch_shortcut = cfg!(target_os = "windows").then_some("Ctrl-K G F");
         let first_frame = click_remote_dropdown(cx);
-        assert_menu_shortcut(&first_frame, "Fetch", None);
+        assert_menu_shortcut(&first_frame, "Fetch", fetch_shortcut);
         assert_menu_shortcut(&first_frame, "Fetch From", Some(fetch_from_shortcut));
         draw_panel_frames(cx);
         let menu = captured_menu

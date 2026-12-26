@@ -1,3 +1,4 @@
+#Requires -Version 7
 [CmdletBinding(DefaultParameterSetName='Dev')]
 Param(
     [Parameter()][Alias('i')][switch]$Install,
@@ -51,7 +52,9 @@ function Get-VSArch {
 
 if (-not $prebuilt) {
     Push-Location
-    & "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $visualStudio = & $vswhere -latest -products * -property installationPath
+    & "$visualStudio\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
     Pop-Location
 }
 
@@ -111,14 +114,18 @@ switch ($channel) {
         $explorerCommandClsid = "266f2cfe-1653-42af-b55c-fe3590c83871"
     }
     "dev" {
-        $appId = "{{8357632E-24A4-4F32-BA97-E575B4D1FE5D}"
+        $appId = "{{92212ECD-899E-4E3E-BD5D-907C8A674D62}"
         $appIconName = "app-icon-dev"
-        $appName = "Zed Dev"
-        $appMutex = "Zed-Dev-Instance-Mutex"
-        $regValueName = "ZedDev"
-        $appUserId = "ZedIndustries.Zed.Dev"
-        $appShellNameShort = "&Zed Dev"
+        $appName = "Kade"
+        # Has to be the mutex that Kade itself creates, so that setup sees it running.
+        $appMutex = "Kade-Editor-Dev-Instance-Mutex"
+        $regValueName = "Kade"
+        $appUserId = "Kade.Kade"
+        $appShellNameShort = "&Kade"
         $explorerCommandClsid = $null
+        # Not Zed.exe: Windows registers programs by file name, so Zed's would be overwritten.
+        $appExeName = "Kade"
+        $appSetupName = "Kade-$Architecture"
     }
     default { throw "Can't bundle installer for $channel." }
 }
@@ -178,11 +185,12 @@ function BuildZedAndItsFriends {
     Write-Output "Building Zed and its friends, for channel: $channel"
     # Build zed.exe, cli.exe and auto-update-helper.exe
     if (-not $prebuilt) {
-        cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+        cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --package github_cli --target $target
     }
     Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
+    Copy-Item -Path ".\$CargoOutDir\kade-gh.exe" -Destination "$innoDir\kade-gh.exe" -Force
 }
 
 function Assert-ReleaseSignature([string]$Path) {
@@ -318,9 +326,16 @@ function DownloadConpty {
 }
 
 function CollectFiles {
-    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
-    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
+    $commandName = if ($channel -eq 'dev') { "kade" } else { "zed" }
+    if ($channel -eq 'dev') {
+        Move-Item -Path "$innoDir\Zed.exe" -Destination "$innoDir\$appExeName.exe" -Force
+        $launcher = [IO.File]::ReadAllText("$innoDir\zed.sh").Replace('/zed.exe', '/kade.exe')
+        [IO.File]::WriteAllText("$innoDir\zed.sh", $launcher)
+    }
+    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\$commandName.exe" -Force
+    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\$commandName" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+    Move-Item -Path "$innoDir\kade-gh.exe" -Destination "$innoDir\tools\kade-gh.exe" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force
@@ -342,6 +357,9 @@ function BuildInstaller {
     # Currently, we are using Windows 2022 runner.
     # Windows runner 2025 doesn't have iscc in PATH for now, https://github.com/actions/runner-images/issues/11228
     $innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    if (-not (Test-Path $innoSetupPath)) {
+        $innoSetupPath = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    }
 
     $definitions = @{
         "AppId"          = $appId
@@ -382,7 +400,9 @@ function BuildInstaller {
 
     if ($process.ExitCode -eq 0) {
         Write-Host "✅ Inno Setup successfully compiled the installer"
-        Write-Output "SETUP_PATH=target/$appSetupName.exe" >> $env:GITHUB_ENV
+        if ($env:GITHUB_ENV) {
+            Write-Output "SETUP_PATH=target/$appSetupName.exe" >> $env:GITHUB_ENV
+        }
         $script:buildSuccess = $true
     }
     else {
@@ -450,7 +470,10 @@ if (-not $prebuilt) {
     GenerateLicenses
 }
 BuildZedAndItsFriends
-BuildRemoteServer
+# Kade has no remote projects, so it has no server to build or to keep symbols of.
+if ($channel -ne 'dev') {
+    BuildRemoteServer
+}
 if ($explorerCommandClsid) {
     if (-not $prebuilt) {
         cargo --config .cargo/bundle-config.toml build --release --features $channel --no-default-features --package explorer_command --target $target
@@ -459,7 +482,7 @@ if ($explorerCommandClsid) {
     Copy-Item -Path ".\$CargoOutDir\explorer_command.dll" -Destination "$innoDir\appx\explorer_command.dll" -Force
 }
 SignZedAndItsFriends
-if (-not $PrebuiltDev) {
+if (-not $PrebuiltDev -and $channel -ne 'dev') {
     ZipZedAndItsFriendsDebug
 }
 DownloadConpty
@@ -478,7 +501,7 @@ if ($buildSuccess) {
     Write-Output "Build successful"
     if ($Install) {
         Write-Output "Installing Zed..."
-        Start-Process -FilePath "$env:ZED_WORKSPACE/target/ZedEditorUserSetup-x64-$env:RELEASE_VERSION.exe"
+        Start-Process -FilePath "$env:ZED_WORKSPACE/target/$appSetupName.exe"
     }
     exit 0
 }

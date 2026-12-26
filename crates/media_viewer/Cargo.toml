@@ -12,12 +12,22 @@ workspace = true
 path = "src/media_viewer.rs"
 doctest = false
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[features]
+test-support = []
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 anyhow.workspace = true
 collections.workspace = true
 file_icons.workspace = true
 gpui.workspace = true
 log.workspace = true
+project.workspace = true
+settings.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-av-foundation = { workspace = true, features = [
     "std", "AVAsset", "AVAssetTrack", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoComposition",
@@ -30,14 +40,20 @@ objc2-core-graphics = { workspace = true, features = [
 objc2-core-media = { workspace = true, features = ["std", "CMTime"] }
 objc2-core-video = { workspace = true, features = ["std", "CVPixelBuffer"] }
 objc2-foundation.workspace = true
-project.workspace = true
-settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Data_Pdf", "Foundation", "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Graphics_Imaging", "Media_Core", "Media_Playback", "Storage_Streams", "UI",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT_Direct3D11",
+] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Storage_FileProperties", "Storage_Search",
+] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]
 tempfile.workspace = true
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
 gpui.workspace = true

@@ -505,8 +505,12 @@ fn load_cli_accounts() -> Result<CliAccounts> {
     }
 }
 
-/// Recognizes a wrapper script by the setting it reads the account from.
+/// Kade's own `gh` does, and so can a wrapper script, which is recognized by the setting it reads
+/// the account from.
 fn cli_follows_repository() -> bool {
+    if github_cli::is_installed() {
+        return true;
+    }
     const MAX_SCRIPT_SIZE: u64 = 64 * 1024;
     which::which("gh").is_ok_and(|path| {
         std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() <= MAX_SCRIPT_SIZE)
@@ -551,8 +555,8 @@ fn parse_cli_accounts(contents: &str) -> Result<CliAccounts> {
 }
 
 pub fn gh_program() -> Result<PathBuf> {
-    which::which("gh")
-        .ok()
+    // Not Kade's own one, which would end up in the settings of git.
+    github_cli::gh_program()
         .or_else(|| {
             // Apps that are not started from a terminal don't get its PATH.
             ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]

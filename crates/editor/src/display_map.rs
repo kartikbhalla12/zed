@@ -974,6 +974,7 @@ impl DisplayMap {
                         }
                     }),
                     constrain_width: false,
+                    fit_to_editor: false,
                     merge_adjacent: base_placeholder.merge_adjacent,
                     type_tag: base_placeholder.type_tag,
                     collapsed_text: Some(collapsed_text),

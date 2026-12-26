@@ -50,10 +50,7 @@ impl ThreadView {
             if !project_paths.is_empty() {
                 this.update_in(cx, |this, window, cx| {
                     // Resolved only now, because opening the file window can end an edit.
-                    this.active_editor(cx).update(cx, |editor, cx| {
-                        editor.insert_dragged_files(project_paths, worktrees, window, cx);
-                        editor.focus_handle(cx).focus(window, cx);
-                    });
+                    this.add_paths(project_paths, worktrees, window, cx);
                 })?;
             }
 

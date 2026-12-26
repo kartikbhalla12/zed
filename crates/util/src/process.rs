@@ -146,6 +146,23 @@ impl Child {
     }
 }
 
+/// Makes Windows end the process, and everything it starts from now on, when this app exits for
+/// any reason. A process that is only killed on drop outlives an app that quits or crashes first.
+#[cfg(windows)]
+pub fn end_with_this_app(pid: u32) -> Result<()> {
+    // Never closed: Windows closes it when the app exits, which ends the processes in it.
+    static JOB: std::sync::OnceLock<windows_job::JobObject> = std::sync::OnceLock::new();
+
+    let job = match JOB.get() {
+        Some(job) => job,
+        None => {
+            let job = windows_job::JobObject::new()?;
+            JOB.get_or_init(|| job)
+        }
+    };
+    job.assign_process(pid)
+}
+
 #[cfg(windows)]
 mod windows_job {
     use crate::ResultExt as _;

@@ -1,13 +1,13 @@
 //! Opens PDFs and videos in a tab, using the system's own decoders.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod media_view;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pdf;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod video;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod video {
     use gpui::{
         AnyElement, App, Context, EventEmitter, IntoElement, Render, SharedString, Task, Window,
@@ -89,9 +89,9 @@ use std::path::Path;
 
 /// Whether files with this name open in the media viewer instead of the editor.
 pub fn can_open(name: &Path) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     return media_view::MediaKind::for_path(name).is_some();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = name;
         false
@@ -100,19 +100,19 @@ pub fn can_open(name: &Path) -> bool {
 
 /// Whether the system has a player for files with this name.
 pub fn can_play_video(name: &Path) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     return media_view::MediaKind::for_path(name) == Some(media_view::MediaKind::Video);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = name;
         false
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn init(cx: &mut App) {
     workspace::register_project_item::<media_view::MediaView>(cx);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn init(_: &mut App) {}

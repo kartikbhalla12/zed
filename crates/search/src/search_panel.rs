@@ -32,7 +32,11 @@ use settings::Settings as _;
 use std::{cmp::Ordering, ops::Range, path::Path, sync::Arc, time::Duration};
 use text::{Anchor, Point, ToOffset as _, ToPoint as _};
 use ui::{Checkbox, ToggleState, Tooltip, WithScrollbar as _, prelude::*};
-use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
+use util::{
+    ResultExt as _,
+    paths::{PathMatcher, PathStyle},
+    rel_path::RelPath,
+};
 use workspace::{
     DeploySearch, HideStatusItem, NewSearch, Panel, Workspace,
     dock::{DockPosition, PanelEvent},
@@ -383,7 +387,7 @@ impl SearchPanel {
 
     fn path_matcher(&self, editor: &Entity<Editor>, cx: &App) -> Result<PathMatcher> {
         let text = editor.read(cx).text(cx);
-        let patterns = split_glob_patterns(&text)
+        let patterns = split_glob_patterns(&text, self.project.read(cx).path_style(cx))
             .into_iter()
             .map(str::trim)
             .filter(|pattern| !pattern.is_empty())
@@ -1657,37 +1661,40 @@ fn search_match(file: &FileMatches, index: usize, cx: &App) -> Option<SearchMatc
 
 /// Whether one of the patterns starts with a folder that git ignores.
 fn includes_ignored_folder(include: &str, project: &Project, cx: &App) -> bool {
-    split_glob_patterns(include).into_iter().any(|pattern| {
-        let folder = literal_folder(pattern.trim());
-        if folder.is_empty() {
-            return false;
-        }
-        project.visible_worktrees(cx).any(|worktree| {
-            let worktree = worktree.read(cx);
-            let mut candidates = vec![folder.as_str()];
-            // With several projects in one window, the pattern starts with the project's name.
-            if let Some(rest) = folder
-                .strip_prefix(worktree.root_name_str())
-                .and_then(|rest| rest.strip_prefix('/'))
-            {
-                candidates.push(rest);
+    let path_style = project.path_style(cx);
+    split_glob_patterns(include, path_style)
+        .into_iter()
+        .any(|pattern| {
+            let folder = literal_folder(pattern.trim(), path_style);
+            if folder.is_empty() {
+                return false;
             }
-            candidates.into_iter().any(|folder| {
-                RelPath::from_unix_str(folder).is_ok_and(|folder| {
-                    // Ignored folders are not loaded, so what is in them isn't known yet.
-                    folder.ancestors().any(|folder| {
-                        worktree
-                            .entry_for_path(folder)
-                            .is_some_and(|entry| entry.is_ignored)
+            project.visible_worktrees(cx).any(|worktree| {
+                let worktree = worktree.read(cx);
+                let mut candidates = vec![folder.as_str()];
+                // With several projects in one window, the pattern starts with the project's name.
+                if let Some(rest) = folder
+                    .strip_prefix(worktree.root_name_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    candidates.push(rest);
+                }
+                candidates.into_iter().any(|folder| {
+                    RelPath::from_unix_str(folder).is_ok_and(|folder| {
+                        // Ignored folders are not loaded, so what is in them isn't known yet.
+                        folder.ancestors().any(|folder| {
+                            worktree
+                                .entry_for_path(folder)
+                                .is_some_and(|entry| entry.is_ignored)
+                        })
                     })
                 })
             })
         })
-    })
 }
 
 /// Splits at commas, but not at those inside braces.
-fn split_glob_patterns(text: &str) -> Vec<&str> {
+fn split_glob_patterns(text: &str, path_style: PathStyle) -> Vec<&str> {
     let mut patterns = Vec::new();
     let mut pattern_start = 0;
     let mut brace_depth: usize = 0;
@@ -1699,7 +1706,7 @@ fn split_glob_patterns(text: &str) -> Vec<&str> {
             continue;
         }
         match character {
-            '\\' => escaped = true,
+            '\\' if path_style.is_posix() => escaped = true,
             '{' => brace_depth += 1,
             '}' => brace_depth = brace_depth.saturating_sub(1),
             ',' if brace_depth == 0 => {
@@ -1714,10 +1721,16 @@ fn split_glob_patterns(text: &str) -> Vec<&str> {
 }
 
 /// The folders at the start of a pattern, up to the first one with a wildcard.
-fn literal_folder(pattern: &str) -> String {
+fn literal_folder(pattern: &str, path_style: PathStyle) -> String {
+    // A backslash separates folders on Windows, and escapes the next character elsewhere.
+    let separators: &[char] = if path_style.is_posix() {
+        &['/']
+    } else {
+        &['/', '\\']
+    };
     pattern
-        .trim_start_matches("./")
-        .split('/')
+        .split(separators)
+        .skip_while(|part| *part == ".")
         .take_while(|part| !part.contains(['*', '?', '[', '{', '!']))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -2078,7 +2091,17 @@ mod tests {
     }
 
     #[test]
+    fn test_split_glob_patterns_with_backslashes_on_windows() {
+        assert_eq!(
+            super::split_glob_patterns(r"dist\,src\{a,b}", PathStyle::Windows),
+            vec![r"dist\", r"src\{a,b}"]
+        );
+    }
+
+    #[test]
     fn test_split_glob_patterns() {
+        let split_glob_patterns =
+            |text: &'static str| super::split_glob_patterns(text, PathStyle::Unix);
         assert_eq!(split_glob_patterns("a,b,c"), vec!["a", "b", "c"]);
         assert_eq!(split_glob_patterns("a, b, c"), vec!["a", " b", " c"]);
         assert_eq!(
@@ -2109,7 +2132,22 @@ mod tests {
             ("src/{a,b}", "src"),
             ("node_modules/", "node_modules"),
         ] {
-            assert_eq!(literal_folder(pattern), expected, "{pattern}");
+            assert_eq!(
+                literal_folder(pattern, PathStyle::Unix),
+                expected,
+                "{pattern}"
+            );
+        }
+        for (pattern, expected) in [
+            (r"node_modules\@tanstack", "node_modules/@tanstack"),
+            (r".\dist\**\*.js", "dist"),
+            (r"src\ignored/*.ts", "src/ignored"),
+        ] {
+            assert_eq!(
+                literal_folder(pattern, PathStyle::Windows),
+                expected,
+                "{pattern}"
+            );
         }
     }
 

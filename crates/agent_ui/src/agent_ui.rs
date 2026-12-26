@@ -285,6 +285,8 @@ actions!(
     [
         /// Moves the chats to a window of their own, or back.
         ToggleChatWindow,
+        /// Opens or closes the side chat, for questions that don't interrupt the chat.
+        ToggleSideChat,
         /// Toggles the menu to create new agent threads.
         ToggleNewThreadMenu,
         /// Toggles the options menu for agent settings and preferences.

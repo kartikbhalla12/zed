@@ -11,7 +11,8 @@ use db::kvp::KeyValueStore;
 use edit_prediction_ui::EditPredictionButton;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Global,
-    Pixels, Subscription, Task, TaskExt as _, WeakEntity, Window, WindowBounds, point, size,
+    MouseButton, Pixels, Subscription, Task, TaskExt as _, WeakEntity, Window, WindowBounds, point,
+    size,
 };
 use platform_title_bar::PlatformTitleBar;
 use serde::{Deserialize, Serialize};
@@ -505,19 +506,26 @@ impl Render for ChatWindow {
             .justify_between()
             .child(Label::new("Chats").size(LabelSize::Small))
             .child(
-                h_flex().gap_2().children(claude_usage).child(
-                    Button::new("move-chats-back", "Move Back")
-                        .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::Small)
-                        .tooltip(|_, cx| {
-                            Tooltip::for_action(
-                                "Move Chats to the Code Window",
-                                &ToggleChatWindow,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.move_back(window, cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    // Windows drags the window by any press in the title bar that nothing takes.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(claude_usage)
+                    .child(
+                        Button::new("move-chats-back", "Move Back")
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .tooltip(|_, cx| {
+                                Tooltip::for_action(
+                                    "Move Chats to the Code Window",
+                                    &ToggleChatWindow,
+                                    cx,
+                                )
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.move_back(window, cx)),
+                            ),
+                    ),
             )
             .into_any_element();
         self.title_bar

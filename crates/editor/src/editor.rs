@@ -9745,6 +9745,21 @@ impl Editor {
             .is_some_and(|(_, highlights)| !highlights.is_empty())
     }
 
+    /// Whether the find bar highlights exactly this range.
+    pub fn is_search_match(&self, range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> bool {
+        // Not compared as anchors, because those of a selection can lean another way.
+        let range = range.to_offset(snapshot);
+        self.background_highlights
+            .get(&HighlightKey::BufferSearchHighlights)
+            .is_some_and(|(_, matches)| {
+                matches
+                    .binary_search_by_key(&range.start, |found| found.start.to_offset(snapshot))
+                    .ok()
+                    .and_then(|index| matches.get(index))
+                    .is_some_and(|found| found.end.to_offset(snapshot) == range.end)
+            })
+    }
+
     /// Returns all background highlights for a given range.
     ///
     /// The order of highlights is not deterministic, do sort the ranges if needed for the logic.

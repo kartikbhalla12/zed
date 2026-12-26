@@ -1021,10 +1021,13 @@ impl JiraPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))),
             )
             .child(
-                Label::new(
+                Label::new(if cfg!(windows) {
+                    "The token is kept in Windows Credential Manager. Kade tells you when it \
+                     stops working, so you can paste a new one."
+                } else {
                     "The token is kept in the macOS Keychain. Kade tells you when it stops \
-                     working, so you can paste a new one.",
-                )
+                     working, so you can paste a new one."
+                })
                 .size(LabelSize::Small)
                 .color(Color::Muted),
             )

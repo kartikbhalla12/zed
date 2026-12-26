@@ -1,4 +1,5 @@
 use crate::{
+    PLAYS_WITHOUT_APP,
     account::{Account, Login, REDIRECT_URI},
     player::{Command, Player, PlayerState, Track},
     spotify_button::{command_button, play_button, render_cover},
@@ -16,6 +17,7 @@ use ui_input::{ErasedEditorEvent, InputField};
 const AUTOMATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
 const DASHBOARD_URL: &str = "https://developer.spotify.com/dashboard";
+const APP_URL: &str = "https://www.spotify.com/download/";
 const SEARCH_DELAY: Duration = Duration::from_millis(350);
 /// How long Spotify needs until its queue and devices show a change.
 const CHANGE_DELAY: Duration = Duration::from_millis(700);
@@ -103,8 +105,13 @@ pub(crate) struct PlayerPopover {
 
 impl PlayerPopover {
     pub fn new(player: Entity<Player>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Moving within a song is not reported.
-        player.update(cx, |player, cx| player.refresh(Duration::ZERO, cx));
+        // Moving within a song is not reported, so this also asks for the position.
+        player.update(cx, |player, cx| player.set_watched(true, cx));
+        cx.on_release(|this, cx| {
+            this.player
+                .update(cx, |player, cx| player.set_watched(false, cx));
+        })
+        .detach();
         let account = Account::global(cx);
         let client_id_field = cx.new(|cx| InputField::new(window, cx, "Client ID"));
         let client_id = account.read(cx).client_id().clone();
@@ -119,7 +126,7 @@ impl PlayerPopover {
         let this = cx.weak_entity();
         let subscriptions = vec![
             cx.observe(&player, |this: &mut Self, player, cx| {
-                if matches!(player.read(cx).state(), PlayerState::Hidden) {
+                if !PLAYS_WITHOUT_APP && matches!(player.read(cx).state(), PlayerState::Hidden) {
                     cx.emit(DismissEvent);
                 }
                 this.update_liked(cx);
@@ -267,10 +274,11 @@ impl PlayerPopover {
             return;
         };
         self.action_error = None;
+        let playing = self
+            .player
+            .update(cx, |player, cx| player.play(play, api, cx));
         self.action_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { api.play(&play).await })
-                .await;
+            let result = playing.await;
             this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
@@ -281,7 +289,13 @@ impl PlayerPopover {
                             this.load_rows(CHANGE_DELAY, cx);
                         }
                     }
-                    Err(error) => this.action_error = Some(this.describe_error(error, cx)),
+                    Err(error) => {
+                        this.action_error = Some(this.describe_error(error, cx));
+                        // The device can be gone, or the music can have moved after all.
+                        if this.tab == Tab::Devices && this.search_field.read(cx).is_empty(cx) {
+                            this.load_rows(CHANGE_DELAY, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -581,7 +595,122 @@ impl PlayerPopover {
             .into_any_element()
     }
 
+    /// What to do when there is no song.
+    fn render_no_song(&self, cx: &Context<Self>) -> AnyElement {
+        let account = self.account.read(cx);
+        let is_app_installed = self.player.read(cx).is_app_installed();
+        let title = |text: &'static str| Label::new(text).weight(FontWeight::SEMIBOLD);
+        let note = |text: &'static str| Label::new(text).size(LabelSize::Small).color(Color::Muted);
+        if matches!(account.login(), Login::LoggedIn(_)) && !account.needs_premium() {
+            return v_flex()
+                .gap_1()
+                .child(title("Nothing is playing"))
+                .child(note("Pick something below to play it in Kade."))
+                .into_any_element();
+        }
+        if is_app_installed {
+            return h_flex()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .child(title("Nothing is playing"))
+                        .child(note("Play something in the Spotify app.")),
+                )
+                .child(
+                    Button::new("spotify-open-app", "Open Spotify")
+                        .label_size(LabelSize::Small)
+                        .on_click(|_, _, cx| cx.open_url("spotify:")),
+                )
+                .into_any_element();
+        }
+        if account.needs_premium() {
+            return gpui::Empty.into_any_element();
+        }
+        v_flex()
+            .gap_2()
+            .child(title("Play music in Kade"))
+            .child(note(
+                "Log in with Spotify Premium. You don't need the Spotify app.",
+            ))
+            .child(
+                v_flex().children(
+                    [
+                        "Search, playlists and Liked Songs",
+                        "See what is up next, and like songs",
+                        "Play here or on your other devices",
+                    ]
+                    .map(|text| {
+                        h_flex()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .size(IconSize::Small)
+                                    .color(Color::Success),
+                            )
+                            .child(Label::new(text).size(LabelSize::Small))
+                    }),
+                ),
+            )
+            .child(
+                Button::new("spotify-show-setup-first", "Log In…")
+                    .full_width()
+                    .style(ButtonStyle::Filled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.is_showing_setup = true;
+                        cx.notify();
+                    })),
+            )
+            .child(Divider::horizontal())
+            .child(note("Just want play, pause and skip?"))
+            .child(
+                Button::new("spotify-get-app", "Get the Spotify App")
+                    .full_width()
+                    .style(ButtonStyle::Outlined)
+                    .on_click(|_, _, cx| cx.open_url(APP_URL)),
+            )
+            .into_any_element()
+    }
+
+    /// The account is free, or the Client ID belongs to one that is.
+    fn render_free_account(&self, cx: &Context<Self>) -> AnyElement {
+        let is_app_installed = self.player.read(cx).is_app_installed();
+        let text = if is_app_installed {
+            "Search, playlists and playing music in Kade need Spotify Premium."
+        } else {
+            "Playing music in Kade needs Spotify Premium. With the free Spotify app, you can play, \
+             pause and skip here."
+        };
+        v_flex()
+            .gap_2()
+            .child(Label::new("Logged in without Premium").weight(FontWeight::SEMIBOLD))
+            .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_1()
+                    .when(!is_app_installed, |this| {
+                        this.child(
+                            Button::new("spotify-get-app", "Get the Spotify App")
+                                .label_size(LabelSize::Small)
+                                .style(ButtonStyle::Filled)
+                                .on_click(|_, _, cx| cx.open_url(APP_URL)),
+                        )
+                    })
+                    .child(
+                        Button::new("spotify-log-out", "Log Out")
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.account.update(cx, |account, cx| account.log_out(cx));
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_account(&self, cx: &Context<Self>) -> AnyElement {
+        if PLAYS_WITHOUT_APP && self.account.read(cx).needs_premium() {
+            return self.render_free_account(cx);
+        }
         match self.account.read(cx).login() {
             Login::Unknown | Login::Reading => Label::new("Reading your Spotify login…")
                 .size(LabelSize::Small)
@@ -598,9 +727,13 @@ impl PlayerPopover {
                             h_flex()
                                 .justify_between()
                                 .child(
-                                    Label::new("Search, playlists and Liked Songs")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
+                                    Label::new(if PLAYS_WITHOUT_APP {
+                                        "Search and play in Kade, with Premium"
+                                    } else {
+                                        "Search, playlists and Liked Songs"
+                                    })
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
                                 )
                                 .child(
                                     Button::new("spotify-show-setup", "Log In…")
@@ -881,8 +1014,28 @@ impl Focusable for PlayerPopover {
 impl Render for PlayerPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.read(cx);
+        let is_logged_out = matches!(self.account.read(cx).login(), Login::LoggedOut { .. });
+        let has_no_song = matches!(player.state(), PlayerState::Hidden);
+        let is_setup = is_logged_out && self.is_showing_setup;
+        // These screens already say everything.
+        let shows_only_account = has_no_song
+            && (!PLAYS_WITHOUT_APP
+                || is_setup
+                || !player.is_app_installed()
+                    && (self.account.read(cx).needs_premium()
+                        || matches!(self.account.read(cx).login(), Login::WaitingForBrowser)));
+        let shows_only_content = PLAYS_WITHOUT_APP
+            && has_no_song
+            && !player.is_app_installed()
+            && is_logged_out
+            && !is_setup;
+        let login_error = match self.account.read(cx).login() {
+            Login::LoggedOut { error } if shows_only_content => error.clone(),
+            _ => None,
+        };
+        let player_error = player.error().cloned();
         let content = match player.state() {
-            PlayerState::Hidden => gpui::Empty.into_any_element(),
+            PlayerState::Hidden => self.render_no_song(cx),
             PlayerState::NotAllowed => self.render_not_allowed(),
             PlayerState::Active { track, .. } => {
                 self.render_track(track, player.position().unwrap_or_default(), cx)
@@ -917,9 +1070,14 @@ impl Render for PlayerPopover {
             .w(px(380.))
             .p_3()
             .gap_3()
-            .child(content)
-            .child(Divider::horizontal())
-            .child(self.render_account(cx))
+            .when(!shows_only_account, |this| this.child(content))
+            .children(player_error.or(login_error).map(render_error))
+            .when(!shows_only_account && !shows_only_content, |this| {
+                this.child(Divider::horizontal())
+            })
+            .when(!shows_only_content, |this| {
+                this.child(self.render_account(cx))
+            })
     }
 }
 

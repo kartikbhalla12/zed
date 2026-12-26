@@ -123,6 +123,17 @@ impl Render for SpotifyButton {
             });
 
         match player.read(cx).state() {
+            PlayerState::Hidden if crate::PLAYS_WITHOUT_APP && player.read(cx).is_enabled() => {
+                div().child(
+                    popover.trigger_with_tooltip(
+                        IconButton::new("spotify-open", IconName::Music)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .aria_label("Spotify"),
+                        |_, cx| Tooltip::for_action("Spotify", &TogglePlayer, cx),
+                    ),
+                )
+            }
             PlayerState::Hidden => div().hidden(),
             PlayerState::NotAllowed => div().child(
                 popover.trigger_with_tooltip(

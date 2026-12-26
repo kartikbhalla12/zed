@@ -79,7 +79,11 @@ pub(super) fn spawn_stdio(
         None => (
             command.path.display().to_string(),
             command.args,
-            command.env.unwrap_or_default(),
+            {
+                let mut environment = command.env.unwrap_or_default();
+                github_cli::add_to_environment(&mut environment);
+                environment
+            },
             None,
         ),
     };

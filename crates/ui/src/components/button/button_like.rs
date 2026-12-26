@@ -489,6 +489,7 @@ pub struct ButtonLike {
     pub(super) hover_background: Option<Hsla>,
     pub(super) active_background: Option<Hsla>,
     pub(super) width: Option<DefiniteLength>,
+    can_shrink: bool,
     pub(super) height: Option<Length>,
     pub(super) layer: Option<ElevationIndex>,
     tab_index: Option<isize>,
@@ -527,6 +528,7 @@ impl ButtonLike {
             hover_background: None,
             active_background: None,
             width: None,
+            can_shrink: false,
             height: None,
             size: ButtonSize::Default,
             rounding: Some(ButtonLikeRounding::ALL),
@@ -574,6 +576,13 @@ impl ButtonLike {
 
     pub fn auto_height(mut self) -> Self {
         self.height = Some(Length::Auto);
+        self
+    }
+
+    /// Lets the button get narrower than its content when there isn't enough space.
+    /// The content has to deal with that, for example by truncating its text.
+    pub fn can_shrink(mut self) -> Self {
+        self.can_shrink = true;
         self
     }
 
@@ -803,7 +812,13 @@ impl RenderOnce for ButtonLike {
             })
             .font_ui(cx)
             .group("")
-            .flex_none()
+            .map(|this| {
+                if self.can_shrink {
+                    this.min_w_0()
+                } else {
+                    this.flex_none()
+                }
+            })
             .h(self.height.unwrap_or(self.size.rems().into()))
             .when_some(self.width, |this, width| {
                 this.w(width).justify_center().text_center()

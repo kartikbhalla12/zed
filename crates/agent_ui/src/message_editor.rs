@@ -1778,6 +1778,50 @@ impl MessageEditor {
         (blocks, tracked_buffers)
     }
 
+    /// Reads the file when called, so that the message has its latest content.
+    pub(crate) fn content_for_path(
+        &self,
+        path: &ProjectPath,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(Vec<acp_v2::ContentBlock>, Vec<Entity<Buffer>>)>> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Task::ready(Err(anyhow!("the project was closed")));
+        };
+        let project = workspace.read(cx).project().read(cx);
+        let (Some(entry), Some(abs_path)) = (
+            project.entry_for_path(path, cx),
+            project.absolute_path(path, cx),
+        ) else {
+            return Task::ready(Err(anyhow!("{} no longer exists", path.path.as_unix_str())));
+        };
+        let capabilities = self.session_capabilities.read();
+        let supports_images = capabilities.supports_images();
+        let supports_embedded_context = capabilities.supports_embedded_context();
+        drop(capabilities);
+        let (uri, mention) = if entry.is_dir() {
+            (
+                MentionUri::Directory { abs_path },
+                Task::ready(Ok(Mention::Link)),
+            )
+        } else {
+            let mention = self.mention_set.update(cx, |mention_set, cx| {
+                mention_set.confirm_mention_for_file(abs_path.clone(), supports_images, cx)
+            });
+            (MentionUri::File { abs_path }, mention)
+        };
+        cx.background_spawn(async move {
+            let mention = mention.await?;
+            let mut tracked_buffers = Vec::new();
+            let block = mention_to_content_block(
+                &uri,
+                Some(&mention),
+                supports_embedded_context,
+                &mut tracked_buffers,
+            );
+            Ok((vec![block], tracked_buffers))
+        })
+    }
+
     pub(super) fn completion_for_selection(
         message_editor: WeakEntity<Self>,
         source_range: Range<text::Anchor>,

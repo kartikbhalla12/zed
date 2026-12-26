@@ -277,7 +277,7 @@ async fn verify_created_by_zed(root: &RootPlan, cx: &mut AsyncApp) -> Result<()>
         .map_err(|_| anyhow!("worktree creation time check was canceled"))?
         .with_context(|| {
             format!(
-                "refusing to delete worktree at {}: failed to verify that Zed created it",
+                "refusing to delete worktree at {}: failed to verify that Kade created it",
                 root.root_path.display()
             )
         })?;
@@ -296,8 +296,8 @@ async fn verify_created_by_zed(root: &RootPlan, cx: &mut AsyncApp) -> Result<()>
             .await
             .log_err();
             Err(anyhow!(
-                "refusing to delete worktree at {}: it is not the worktree Zed created \
-                 (it was likely removed and recreated outside Zed)",
+                "refusing to delete worktree at {}: it is not the worktree Kade created \
+                 (it was likely removed and recreated outside Kade)",
                 root.root_path.display()
             ))
         }
@@ -1176,7 +1176,7 @@ mod tests {
             assert!(
                 plan.is_none(),
                 "build_root_plan should return None for a linked worktree \
-                 outside the Zed-managed worktrees directory",
+                 outside the Kade-managed worktrees directory",
             );
         });
     }
@@ -1621,7 +1621,7 @@ mod tests {
             .await
             .expect_err("remove_root should refuse to delete a recreated worktree");
         assert!(
-            error.to_string().contains("not the worktree Zed created"),
+            error.to_string().contains("not the worktree Kade created"),
             "unexpected error: {error:#}"
         );
 

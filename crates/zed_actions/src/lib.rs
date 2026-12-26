@@ -63,7 +63,7 @@ actions!(
         OpenServerSettings,
         /// Quits the application.
         Quit,
-        /// Shows information about Zed.
+        /// Shows information about Kade.
         About,
         /// Opens the documentation website.
         OpenDocs,
@@ -574,6 +574,15 @@ pub mod agent {
             PasteRaw,
         ]
     );
+
+    /// Adds files and folders to the next message in the agent panel.
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = agent)]
+    #[serde(deny_unknown_fields)]
+    pub struct AddPathsToThread {
+        /// The absolute paths to add.
+        pub paths: Vec<std::path::PathBuf>,
+    }
 
     /// Selects the agent used for new threads in the agent panel, without
     /// opening the panel. The selected agent is launched the next time the

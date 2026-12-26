@@ -173,10 +173,12 @@
     },
   },
   {
-    "context": "Editor && !agent_diff",
+    "context": "Editor && !agent_diff && !AgentPanel",
     "use_key_equivalents": true,
     "bindings": {
-      "ctrl-k ctrl-r": "git::Restore",
+      "ctrl-k ctrl-alt-s": "git::StageSelectedLines",
+      "ctrl-k ctrl-n": "git::UnstageSelectedLines",
+      "ctrl-k ctrl-r": "git::RestoreSelectedLines",
       "alt-y": "git::StageAndNext",
       "shift-alt-y": "git::UnstageAndNext",
     },
@@ -208,6 +210,7 @@
     "context": "AgentPanel",
     "use_key_equivalents": true,
     "bindings": {
+      "shift-alt-s": "agent::ToggleSideChat",
       "ctrl-n": "agent::NewThread",
       "shift-alt-c": "agent::OpenSettings",
       "shift-alt-i": "agent::ToggleOptionsMenu",
@@ -330,6 +333,15 @@
       "ctrl-'": "agent::CycleThinkingEffort",
       "ctrl-alt-.": "agent::ToggleFastMode",
       "ctrl-alt-]": "agent::CycleResponseSpeed",
+    },
+  },
+  {
+    "context": "SideChat > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agent::Chat",
+      "shift-enter": "editor::Newline",
+      "escape": "menu::Cancel",
     },
   },
   {
@@ -514,7 +526,9 @@
       "f12": "editor::GoToDefinition",
       "alt-f12": "editor::GoToDefinitionSplit",
       "ctrl-f12": "editor::GoToImplementation",
+      "ctrl-alt-f12": "editor::GoToTypeDefinition",
       "shift-alt-f12": "editor::FindAllReferences",
+      "shift-f12": "editor::FindAllReferences",
       "ctrl-k ctrl-h": "call_hierarchy::ShowIncomingCalls",
       "ctrl-shift-\\": "editor::MoveToEnclosingBracket",
       "ctrl-shift-[": "editor::Fold",
@@ -579,6 +593,22 @@
     "context": "Workspace",
     "use_key_equivalents": true,
     "bindings": {
+      // Kade's own. Ctrl-Alt with a letter types symbols on many keyboards, so these avoid it.
+      "shift-alt-m": "agent::ToggleChatWindow",
+      "shift-alt-j": "jira_panel::ToggleFocus",
+      "shift-alt-g": "pull_requests_panel::ToggleFocus",
+      "shift-alt-n": "agent::NewThread",
+      "shift-alt-]": "multi_workspace::NextThread",
+      "shift-alt-[": "multi_workspace::PreviousThread",
+      "shift-alt-.": "multi_workspace::NextProject",
+      "shift-alt-,": "multi_workspace::PreviousProject",
+      "ctrl-k g p": "git::Push",
+      "ctrl-k g l": "git::Pull",
+      "ctrl-k g f": "git::Fetch",
+      "ctrl-k g s": "git::Sync",
+      "ctrl-k g b": "git::Branch",
+      "ctrl-k g d": "git::Diff",
+      "ctrl-k g h": "git_graph::Open",
       "alt-/": "which_key::ShowPendingBindings",
       // Move focus between the major regions of the window (editor, open
       // panels, status bar). Accessibility navigation; mirrors VS Code's
@@ -617,6 +647,10 @@
       "ctrl-j": "workspace::ToggleBottomDock",
       "ctrl-alt-j": "multi_workspace::ToggleWorkspaceSidebar",
       "ctrl-alt-;": "multi_workspace::FocusWorkspaceSidebar",
+      "ctrl-alt-m": "spotify::TogglePlayer",
+      "ctrl-alt-p": "spotify::PlayPause",
+      "ctrl-alt-]": "spotify::NextSong",
+      "ctrl-alt-[": "spotify::PreviousSong",
       "ctrl-shift-y": "workspace::ToggleAllDocks",
       "alt-r": "workspace::ResetActiveDockSize",
       // For 0px parameter, uses UI font size value.
@@ -730,6 +764,14 @@
       "ctrl-alt-right": "editor::MoveToNextSubwordEnd",
       "ctrl-shift-alt-left": "editor::SelectToPreviousSubwordStart",
       "ctrl-shift-alt-right": "editor::SelectToNextSubwordEnd",
+    },
+  },
+  {
+    // After the bindings above, which also give ctrl-u to every editor.
+    "context": "AcpThread > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-u": "agent::AttachFiles",
     },
   },
   // Bindings from Atom
@@ -869,6 +911,40 @@
       "right": "menu::SelectNext",
       "h": "menu::SelectPrevious",
       "l": "menu::SelectNext",
+    },
+  },
+  {
+    "context": "SearchPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-j": "search_panel::ToggleFilters",
+      "ctrl-shift-enter": "search_panel::ToggleAllFiles",
+      "ctrl-alt-enter": "search::ReplaceAll",
+      "alt-c": "search::ToggleCaseSensitive",
+      "alt-w": "search::ToggleWholeWord",
+      "alt-r": "search::ToggleRegex",
+    },
+  },
+  {
+    // The first two repeat the ones above, because every editor has its own use for them.
+    "context": "SearchPanel > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-j": "search_panel::ToggleFilters",
+      "ctrl-shift-enter": "search_panel::ToggleAllFiles",
+      "up": "search::PreviousHistoryQuery",
+      "down": "search::NextHistoryQuery",
+    },
+  },
+  {
+    "context": "SearchPanel && results",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "search_panel::CollapseSelected",
+      "right": "search_panel::ExpandSelected",
+      "backspace": "search_panel::HideSelected",
+      "delete": "search_panel::HideSelected",
+      "alt-enter": "search::ReplaceNext",
     },
   },
   {
@@ -1173,6 +1249,7 @@
       "ctrl-alt-r": "terminal::RerunTask",
       "alt-t": "terminal::RerunTask",
       "ctrl-shift-5": "pane::SplitRight",
+      "ctrl-\\": "pane::SplitRight",
       "ctrl-shift-.": "agent::AddSelectionToThread",
     },
   },
@@ -1386,6 +1463,22 @@
       "ctrl-1": "image_viewer::ZoomToActualSize",
       "ctrl-k r": "editor::RevealInFileManager",
       "ctrl-shift-0": "image_viewer::FitToView",
+    },
+  },
+  {
+    "context": "PdfViewer",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-=": "pdf_viewer::ZoomIn",
+      "ctrl-+": "pdf_viewer::ZoomIn",
+      "ctrl--": "pdf_viewer::ZoomOut",
+      "ctrl-0": "pdf_viewer::ResetZoom",
+    },
+  },
+  {
+    "context": "VideoPlayer",
+    "bindings": {
+      "space": "video_player::TogglePlayback",
     },
   },
   {

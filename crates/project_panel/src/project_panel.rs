@@ -33,8 +33,8 @@ use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
 use project::{
-    Entry, EntryKind, Fs, GitEntry, GitEntryRef, GitTraversal, Project, ProjectEntryId,
-    ProjectPath, Worktree, WorktreeId,
+    DisableAiSettings, Entry, EntryKind, Fs, GitEntry, GitEntryRef, GitTraversal, Project,
+    ProjectEntryId, ProjectPath, Worktree, WorktreeId,
     git_store::{GitStoreEvent, RepositoryEvent, git_traversal::ChildEntriesGitIter},
     project_settings::GoToDiagnosticSeverityFilter,
 };
@@ -1191,6 +1191,19 @@ impl ProjectPanel {
                 (has_git_repo, has_history)
             };
 
+            let paths_to_add = self.effective_abs_paths(cx);
+            let add_to_chat = (!DisableAiSettings::get_global(cx).disable_ai
+                && !paths_to_add.is_empty())
+            .then(|| {
+                let label = match paths_to_add.len() {
+                    1 => "Add to Chat".to_string(),
+                    count => format!("Add {count} Items to Chat"),
+                };
+                let action = zed_actions::agent::AddPathsToThread {
+                    paths: paths_to_add,
+                };
+                (label, action)
+            });
             let has_pasteable_content = self.has_pasteable_content(cx);
             let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
@@ -1221,6 +1234,9 @@ impl ProjectPanel {
                                 menu.action("Quick Look", Box::new(QuickLook))
                             })
                             .action("Open in Terminal", Box::new(OpenInTerminal))
+                            .when_some(add_to_chat, |menu, (label, action)| {
+                                menu.action(label, Box::new(action))
+                            })
                             .when(is_markdown, |menu| {
                                 menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
                             })
@@ -4025,29 +4041,33 @@ impl ProjectPanel {
         self.transfer_entries(entries, EntryTransferOperation::Copy, window, cx);
     }
 
+    fn effective_abs_paths(&self, cx: &App) -> Vec<PathBuf> {
+        let project = self.project.read(cx);
+        self.effective_entries()
+            .into_iter()
+            .filter_map(|entry| {
+                let entry_path = project.path_for_entry(entry.entry_id, cx)?.path;
+                Some(
+                    project
+                        .worktree_for_id(entry.worktree_id, cx)?
+                        .read(cx)
+                        .absolutize(&entry_path),
+                )
+            })
+            .collect()
+    }
+
     fn copy_path(
         &mut self,
         _: &zed_actions::workspace::CopyPath,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let abs_file_paths = {
-            let project = self.project.read(cx);
-            self.effective_entries()
-                .into_iter()
-                .filter_map(|entry| {
-                    let entry_path = project.path_for_entry(entry.entry_id, cx)?.path;
-                    Some(
-                        project
-                            .worktree_for_id(entry.worktree_id, cx)?
-                            .read(cx)
-                            .absolutize(&entry_path)
-                            .to_string_lossy()
-                            .to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+        let abs_file_paths = self
+            .effective_abs_paths(cx)
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
         if !abs_file_paths.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(abs_file_paths.join("\n")));
         }

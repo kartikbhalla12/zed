@@ -564,6 +564,10 @@ impl LanguageServer {
         let mut server = command
             .spawn()
             .with_context(|| format!("failed to spawn command {command:?}",))?;
+        #[cfg(windows)]
+        if let Err(error) = util::process::end_with_this_app(server.id()) {
+            log::warn!("language server {server_name} may keep running after quitting: {error:#}");
+        }
 
         let stdin = server.stdin.take().unwrap();
         let stdout = server.stdout.take().unwrap();

@@ -940,7 +940,7 @@ fn render_query_input(editor: &Entity<Editor>, has_error: bool, app: &App) -> im
         ..TextStyle::default()
     };
     let mut style = EditorStyle {
-        background: theme.editor_background,
+        background: app.theme().system().transparent,
         local_player: app.theme().players().local(),
         text: text_style,
         ..EditorStyle::default()
