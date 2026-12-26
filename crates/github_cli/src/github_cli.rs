@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -72,12 +72,18 @@ pub fn is_installed() -> bool {
     folder().join(PROGRAM_NAME).is_file()
 }
 
-/// The `gh` that the user installed.
-pub fn find_gh(path: &OsStr, own_folder: &Path) -> Option<PathBuf> {
+/// The PATH without Kade's own `gh`. The user's `gh` has to run with this, because it can be a script
+/// that starts the next one it finds, and both would start each other forever.
+pub fn path_without(path: &OsStr, own_folder: &Path) -> Option<OsString> {
     let own_folder = own_folder.canonicalize().ok();
     let folders = std::env::split_paths(path)
         .filter(|folder| own_folder.is_none() || folder.canonicalize().ok() != own_folder);
-    let path = std::env::join_paths(folders).ok()?;
+    std::env::join_paths(folders).ok()
+}
+
+/// The `gh` that the user installed.
+pub fn find_gh(path: &OsStr, own_folder: &Path) -> Option<PathBuf> {
+    let path = path_without(path, own_folder)?;
     which::which_in("gh", Some(path), std::env::current_dir().ok()?).ok()
 }
 
@@ -162,6 +168,10 @@ mod tests {
         let folders = std::env::split_paths(&once).collect::<Vec<_>>();
         assert_eq!(folders, [own.clone(), real]);
         assert_eq!(find_gh(OsStr::new(&once), &own), Some(real_program));
+        assert_eq!(
+            path_without(OsStr::new(&once), &own).as_deref(),
+            Some(OsStr::new(&real_path))
+        );
         Ok(())
     }
 

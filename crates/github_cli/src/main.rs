@@ -8,7 +8,7 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::Path,
     process::{Command, ExitCode, Stdio},
 };
@@ -20,21 +20,22 @@ const MAX_LOGIN_LENGTH: usize = 39;
 
 fn main() -> ExitCode {
     let arguments = env::args_os().skip(1).collect::<Vec<_>>();
-    let program = env::var_os("PATH").and_then(|path| {
+    let found = env::var_os("PATH").and_then(|path| {
         let own_folder = env::current_exe().ok()?.parent()?.to_path_buf();
-        github_cli::find_gh(&path, &own_folder)
+        let program = github_cli::find_gh(&path, &own_folder)?;
+        Some((program, github_cli::path_without(&path, &own_folder)?))
     });
-    let Some(program) = program else {
+    let Some((program, path)) = found else {
         eprintln!("gh is not installed. Get it from https://cli.github.com");
         return ExitCode::from(127);
     };
 
     let mut command = Command::new(&program);
-    command.args(&arguments);
+    command.args(&arguments).env("PATH", &path);
     if needs_account(&arguments)
         && let Some(login) = repository_login()
     {
-        let Some(token) = token_of(&program, &login) else {
+        let Some(token) = token_of(&program, &path, &login) else {
             // Going on would act as somebody else.
             eprintln!(
                 "gh is not signed in as {login}, the account of this project in Kade. \
@@ -132,8 +133,12 @@ fn git(arguments: &[&str]) -> Option<String> {
     read_output(Command::new("git").args(arguments))
 }
 
-fn token_of(program: &Path, login: &str) -> Option<String> {
-    read_output(Command::new(program).args(["auth", "token", "--hostname", HOST, "--user", login]))
+fn token_of(program: &Path, path: &OsStr, login: &str) -> Option<String> {
+    read_output(
+        Command::new(program)
+            .args(["auth", "token", "--hostname", HOST, "--user", login])
+            .env("PATH", path),
+    )
 }
 
 fn read_output(command: &mut Command) -> Option<String> {
