@@ -10,7 +10,7 @@ use collections::HashSet;
 use db::kvp::KeyValueStore;
 use itertools::Itertools;
 use project::agent_server_store::AllAgentServersSettings;
-use project::{AgentId, ProjectItem};
+use project::{AgentId, DisableAiSettings, ProjectItem};
 use serde::{Deserialize, Serialize};
 
 use zed_actions::{
@@ -1275,6 +1275,7 @@ pub struct AgentPanel {
     _active_draft_reclaim_observation: Option<Subscription>,
     _thread_metadata_store_subscription: Subscription,
     _settings_subscription: Subscription,
+    _agent_servers_subscription: Subscription,
     retained_thread_subscriptions: HashMap<ThreadId, Subscription>,
     last_context_source: Option<AgentContextSource>,
 
@@ -1623,6 +1624,7 @@ impl AgentPanel {
                 | project::Event::WorktreeOrderChanged
                 | project::Event::WorktreePathsChanged { .. } => {
                     this.ensure_native_agent_connection(cx);
+                    this.prepare_claude(cx);
                     this.update_thread_work_dirs(cx);
                     this.persist_all_terminal_metadata(cx);
                     cx.notify();
@@ -1656,6 +1658,12 @@ impl AgentPanel {
                     cx.notify();
                 }
             },
+        );
+
+        let agent_server_store = project.read(cx).agent_server_store().clone();
+        let _agent_servers_subscription = cx.subscribe(
+            &agent_server_store,
+            |this, _, _: &project::AgentServersUpdated, cx| this.prepare_claude(cx),
         );
 
         let _settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
@@ -1702,6 +1710,7 @@ impl AgentPanel {
             _active_draft_reclaim_observation: None,
             _thread_metadata_store_subscription,
             _settings_subscription,
+            _agent_servers_subscription,
             retained_thread_subscriptions: HashMap::default(),
             last_context_source: None,
             is_active: false,
@@ -1709,6 +1718,7 @@ impl AgentPanel {
         };
 
         panel.ensure_native_agent_connection(cx);
+        panel.prepare_claude(cx);
         panel
     }
 
@@ -3318,6 +3328,31 @@ impl AgentPanel {
                 Agent::NativeAgent.server(fs, thread_store),
                 cx,
             );
+        });
+    }
+
+    /// Starts Claude before the first chat needs it, because that takes a few seconds.
+    fn prepare_claude(&self, cx: &mut Context<Self>) {
+        if !self.has_open_project(cx) || DisableAiSettings::get_global(cx).disable_ai {
+            return;
+        }
+        let agent = self.default_agent(cx);
+        let Agent::Custom { id } = &agent else {
+            return;
+        };
+        let is_known = self
+            .project
+            .read(cx)
+            .agent_server_store()
+            .read(cx)
+            .external_agents()
+            .any(|known| known == id);
+        if !is_known {
+            return;
+        }
+        let server = agent.server(self.fs.clone(), self.thread_store.clone());
+        self.connection_store.update(cx, |store, cx| {
+            store.request_connection(agent, server, cx);
         });
     }
 

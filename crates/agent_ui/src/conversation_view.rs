@@ -114,6 +114,7 @@ mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
 mod side_chat;
+mod starting_message;
 mod stop_confirmation;
 mod subagent_card;
 mod subagent_side_view;
@@ -891,6 +892,7 @@ pub struct ConversationView {
     subagent_layout: subagent_side_view::SubagentLayout,
     side_chat: Option<Entity<side_chat::SideChat>>,
     is_side_chat_open: bool,
+    starting_message: starting_message::StartingMessage,
     /// Another view took over the chat, so its session must stay open when this one goes.
     was_moved: bool,
     /// Set when this view took over a chat, whose history is then as complete as it was.
@@ -913,6 +915,7 @@ pub(crate) struct MovedConversation {
     context_chips: Entity<context_chips::ContextChips>,
     side_chat: Option<Entity<side_chat::SideChat>>,
     is_side_chat_open: bool,
+    starting_text: starting_message::StartingText,
     history_unavailable: bool,
 }
 
@@ -1006,6 +1009,7 @@ impl ConversationView {
             context_chips: self.context_chips.clone(),
             side_chat: self.side_chat.take(),
             is_side_chat_open: std::mem::take(&mut self.is_side_chat_open),
+            starting_text: self.starting_message.take(cx),
             history_unavailable,
         }
     }
@@ -1022,6 +1026,7 @@ impl ConversationView {
         self.side_chat = moved.side_chat;
         self.is_side_chat_open = moved.is_side_chat_open;
         self.adopt_side_chat(cx);
+        self.starting_message.restore(moved.starting_text, cx);
     }
 
     pub(crate) fn has_saved_input(&self) -> bool {
@@ -1346,6 +1351,7 @@ impl ConversationView {
             subagent_layout: Default::default(),
             side_chat: None,
             is_side_chat_open: false,
+            starting_message: starting_message::StartingMessage::new(window, cx),
             was_moved: false,
             moved_history_unavailable: None,
             _subscriptions: subscriptions,
@@ -1752,6 +1758,7 @@ impl ConversationView {
                         if let Some(recovery) = this.recovery.take() {
                             this.saved_submissions.extend(recovery.submissions);
                         }
+                        this.deliver_starting_message(window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -4208,7 +4215,13 @@ impl ConversationView {
     pub(crate) fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
         self.active_thread()
             .map(|thread| thread.read(cx).activation_focus_handle(cx))
-            .unwrap_or_else(|| self.focus_handle.clone())
+            .unwrap_or_else(|| {
+                if self.is_loading() {
+                    self.starting_message.focus_handle(cx)
+                } else {
+                    self.focus_handle.clone()
+                }
+            })
     }
 }
 
@@ -4246,33 +4259,14 @@ impl Render for ConversationView {
         let active_thread_renders_request_elicitations =
             self.active_thread_renders_request_elicitations();
         let content = match &self.server_state {
-            ServerState::Loading { .. } => {
-                let label_text = self
-                    .loading_status
-                    .clone()
-                    .unwrap_or_else(|| "Loading…".into());
-                v_flex()
-                    .flex_1()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Label::new(label_text).color(Color::Muted).with_animation(
-                            "loading-agent-label",
-                            Animation::new(Duration::from_secs(2))
-                                .repeat()
-                                .with_easing(pulsating_between(0.3, 0.7)),
-                            |label, delta| label.alpha(delta),
-                        ),
-                    )
-                    .into_any()
-            }
+            ServerState::Loading { .. } => self.render_starting(cx),
             ServerState::LoadError { error: e, .. } => v_flex()
                 .flex_1()
                 .size_full()
                 .items_center()
                 .justify_end()
                 .child(self.render_load_error(e, window, cx))
+                .children(self.render_unsent_starting_message(cx))
                 .into_any(),
             ServerState::Connected(ConnectedServerState {
                 connection,
@@ -11418,6 +11412,89 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(rows, 1);
+    }
+
+    #[gpui::test]
+    async fn test_messages_written_while_the_agent_starts_are_sent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Response".into()),
+        )]);
+        let (server, fail) = FlakyAgentServer::new(connection);
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+
+        let write = |text: &str, cx: &mut VisualTestContext| {
+            conversation_view.update_in(cx, |view, window, cx| {
+                view.activation_focus_handle(cx).focus(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+        };
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.retry_connection(window, cx);
+            assert!(view.is_loading());
+            view.activation_focus_handle(cx).focus(window, cx);
+        });
+        // Nothing may run in between, because the stub is ready at once.
+        conversation_view.update_in(cx, |view, _, cx| {
+            view.write_starting_message_for_test("first", true, cx);
+            view.write_starting_message_for_test("second", true, cx);
+            view.write_starting_message_for_test("still typing", false, cx);
+            assert!(view.is_loading());
+        });
+        cx.run_until_parked();
+
+        let thread_view = active_thread(&conversation_view, cx);
+        thread_view.read_with(cx, |view, cx| {
+            let sent = view
+                .thread
+                .read(cx)
+                .entries()
+                .iter()
+                .filter_map(|entry| entry.user_message())
+                .map(|message| message.content.to_markdown(cx))
+                .collect::<Vec<_>>();
+            assert_eq!(sent, ["first\n\nsecond"]);
+            assert_eq!(view.message_editor.read(cx).text(cx), "still typing");
+        });
+
+        // The real message box has the focus now.
+        write("!", cx);
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.message_editor.read(cx).text(cx), "still typing!");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_messages_are_kept_when_the_agent_does_not_start(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (server, fail) = FlakyAgentServer::new(StubAgentConnection::new());
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        assert!(cx.debug_bounds("starting-message-box").is_none());
+
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.retry_connection(window, cx);
+            view.write_starting_message_for_test("waits", true, cx);
+        });
+        cx.run_until_parked();
+        assert!(conversation_view.read_with(cx, |view, _| view.has_load_error()));
+        assert!(cx.debug_bounds("waiting-message").is_some());
+
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        let sent = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .entries()
+                .iter()
+                .any(|entry| entry.user_message().is_some())
+        });
+        assert!(sent);
     }
 
     #[gpui::test]

@@ -112,15 +112,67 @@ Build one slice at a time and let the user try it before starting the next.
 
 ## Later steps
 
+Order agreed with the user: faster Claude start, search inside past chats, inline assist, import from Zed,
+removing Zed's own agent.
+
 - **Global search:** built, waiting for the user to try it: a Search panel on the left (`crates/search/src/search_panel.rs`)
   that lists files first and replaces in them. Zed's search tab is removed (`project_search.rs`), with
   the outline panel's list of its results. When Zed changes that file, a merge says it was deleted
   here: keep it deleted.
-- **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
-  feature before the fork, so it is a new feature on the Claude connection.
-- **Agent window, what is left:** delete the `agent` crate and its leftovers here (search for `shortcut:`
-  comments, and the Skills settings page). Search inside the text of past chats, which the adapter
-  has no cheap way to do.
+- **Inline assist:** see "Inline assist" below. Needs a mockup and a yes first.
+- **Search inside past chats:** possible after all. The adapter can't do it, but the chats are files
+  (`<account's folder>/projects/*/*.jsonl`). A simple script searched 874 chats (836 MB) in 0.9 to 3.7 s on
+  one thread. The search field of the chat list would show title matches at once, and below them chats
+  with a match in the text, each with the line it was found in. Only messages, not tool output. The format
+  is Claude Code's own and can change.
+- **Remove Zed's own agent:** see "Removing Zed's own agent" below.
+
+### Inline assist
+
+Select code, say what to change, and see the change in place. Upstream removed this feature before the
+fork, so it is new.
+
+- **Use:** a shortcut or the right-click menu opens a small field above the selection, or at the cursor to
+  write new code. The answer appears as a diff in the file while it is written. Accept, reject, or ask for
+  a change to it. Escape rejects. One undo step takes everything back.
+- **Claude gets** the instruction, the selection and the file around it, with the language. No tools, so it
+  can't read or change anything else. For bigger work there is "Add to Chat".
+- **Connection:** a new `Purpose` in `claude_completion/src/session.rs`, with text that streams as in
+  `side_chat.rs`. It uses the project's account and stops at its limit. It starts when the field opens, so
+  that it is ready when the user has typed.
+- **View:** `Editor::insert_blocks` for the field. Changes are applied line by line in one transaction, and
+  the old text is kept to show the diff and to reject.
+- **Watch out for:** edits by the user meanwhile, more than one cursor, closing the file, read-only files,
+  answers wrapped in code fences, indentation.
+- **Steps:** 1. mockup, 2. the connection with tests, 3. replace a selection, accept and reject, 4. new code
+  at the cursor, 5. follow-up requests. The user tries it after 3.
+- **Decided:** `cmd-i`, as in VS Code, so the signature help needs another shortcut. Sonnet, with a setting
+  for another model.
+
+### Removing Zed's own agent
+
+The `agent` crate (95,000 lines) is Zed's agent, which Kade never starts on purpose. Used by `agent_ui`,
+`sidebar`, `settings_ui`, `zed`, and by tests of `remote_server` and `benchmarks`.
+
+Still in the way:
+
+- It is the fallback when there is no Claude account (`default_agent` in `agent_panel.rs`).
+- `ThreadStore` holds its old chats, which the chat list, the archive and `@` mentions of chats read.
+- Settings pages: Skills, and the hidden ones for providers, tool permissions and the sandbox.
+- `ZED_AGENT_ID` marks chats without another agent in the database.
+
+Steps, each with a build, all tests and a try before the next:
+
+1. **Without an account,** show "Set up Claude" in place of the fallback. The user sees this, so mockup first.
+2. **Chats:** take its old chats out of the chat list and mentions. Zed keeps its own copy of them.
+3. **Settings:** remove its pages. First check that Claude Code doesn't need the Skills page.
+4. **Unplug** it from `agent_ui`, `sidebar` and `zed`: `as_native_thread`, `NativeAgentServer` and what only
+   they use. Most of the work, in `thread_view.rs` and `conversation_view.rs`.
+5. **Delete** the crate, and then `sandbox`, `language_models` and others if nothing else needs them.
+
+Do step 5 right after a merge from Zed. Later merges then report changed files that were deleted here: keep
+them deleted. It makes builds faster and the app smaller, and changes nothing else for the user, so it
+comes after the features.
 
 ## Step 4: agent window
 
@@ -224,12 +276,11 @@ Fixed, but not tried by the user yet:
 - Several copies of Kade ran at once, because the Dev channel skipped the check. Release builds check
   now. Debug builds still don't, and have an instance name of their own.
 - The automatic Claude account ran the copy inside the adapter instead of the user's Claude Code.
-  This is only changed on Windows. **The Mac does the same**, so decide there whether to change it.
+  Fixed on both systems.
 - Chats started in a terminal were missing from the list, because of the `\\?\` in front of paths.
 - Most features had no shortcut on Windows. They do now, see `docs/kade/shortcuts.md`.
-- A second Claude account needed Node.js. On Windows it runs on the one that Kade downloads.
-- The new version notice for Claude Code didn't appear for the automatic account. Only changed on
-  Windows, because the Mac doesn't run the user's own Claude Code there.
+- A second Claude account needed Node.js. It runs on the one that Kade downloads.
+- The new version notice for Claude Code didn't appear for the automatic account.
 - Links to files in a chat showed `/C:/...`.
 - Language servers kept running after Kade was closed, which wasted memory and blocked builds.
 - New installs on Windows use Kade Mocha Dark as their dark theme.
@@ -245,23 +296,26 @@ Still to do:
   "Install CLI" leaves `zed://` links alone, commands show as `kade:`, the settings files say Kade, and
   the log on Windows is `Kade.log`. Run the tests of `command_palette`, `which_key`, `paths` and `cli`,
   and `./script/clippy`.
-- **Import from Zed,** for both systems. The user saw a mockup.
+- **Import from Zed,** for both systems. Mockup `31-import-from-zed.png`, approved.
   - A Zed button on the welcome page, next to VS Code and Cursor (`basics_page.rs` in
     `crates/onboarding`). It opens a list to choose from: settings, shortcuts, themes and snippets, and
     extensions.
   - Kade's own settings are backed up first. Logins are not copied, and Zed's files are only read.
   - Zed's folders on Windows are `%APPDATA%\Zed` and `%LOCALAPPDATA%\Zed`. On the Mac the data folder is
     already shared, so mostly the settings and shortcuts in `~/.config/zed` are left to import.
-- **Faster Claude start,** for both systems. The user saw a mockup.
-  - Show the message box right away. A message sent before Claude is ready waits and then goes out.
-    Today the chat only shows "Loading…" (`conversation_view.rs`).
-  - Start the adapter when a project opens, not when a chat opens (`AgentConnectionStore`).
-  - Do the preparation at the same time instead of step by step (`get_command` in
-    `agent_server_store.rs`): the environment through PowerShell takes 0.5 to 0.9 s.
-  - Measured once after starting Kade: 3.4 s until the adapter started and 7.8 s more until it started
-    Claude. Later starts of the adapter took about 1 to 1.5 s. Why the first one is slow is not known.
+- **Faster Claude start,** for both systems: built, not measured or tried in the app yet.
+  - The message box is there right away (`conversation_view/starting_message.rs`). A message sent before
+    Claude is ready waits, shows above the box and goes out by itself. If Claude can't start, it is kept.
+    Only plain text until then: no `@` mentions, and context can't be added.
+  - Claude's adapter starts when a project opens (`prepare_claude` in `agent_panel.rs`). This costs memory
+    in projects where nobody chats: measure it.
+  - The environment loads while the adapter is checked, instead of before it.
+  - Zed's own agent is still started the same way (`ensure_native_agent_connection`), for nothing. It goes
+    away with "Removing Zed's own agent".
+  - Before, on Windows: 3.4 s until the adapter started and 7.8 s more until it started Claude. Later
+    starts took about 1 to 1.5 s. Measure again.
   - Tried and not worth it: joining the adapter's 326 files into one with `esbuild` (0.3 s at most), and
-    Node's compile cache. Measure again after the changes above.
+    Node's compile cache.
 
 `auto_update_helper` and `explorer_command` still look for `Zed.exe`. That is fine: Kade never updates
 itself, and its installer leaves out the Explorer menu. Change them before adding either.
@@ -281,11 +335,10 @@ looks up the repository's account and runs the real `gh` with that account's tok
 - If `gh` isn't signed in as the chosen account, it stops, because going on would act as somebody else.
 - `cargo run` doesn't build it. Run `cargo build -p github_cli` once to try it in a debug build.
 
-### Shortcuts to build in
+### Shortcuts
 
-Kade's extra shortcuts (chats, projects, Git and a few that match VS Code) are not part of the app:
-each user copies them from `docs/kade/keymap.json` into their own keymap, and they use `cmd`. On
-Windows they are built in now, with keys that the user approved. The Mac is unchanged.
+Kade's own shortcuts are built in on both systems, in `default-macos.json` and `default-windows.json`. On
+the Mac, the ones that only match VS Code are in `macos/vscode.json`, so other keymaps don't change.
 
 `script/limit-target-size.ps1` is the Windows version of the script that keeps `target` small.
 
@@ -362,15 +415,16 @@ tried on a Mac.
 
 Check:
 
-- **The build,** and the tests and `./script/clippy` of the crates that changed.
+- **The build,** and the tests and `./script/clippy` of the crates that changed: done, all pass.
 - **PDFs and videos.** Their code moved to `pdf_mac.rs` and `video_mac.rs` in `crates/media_viewer`. It
   should work as before.
 - **Spotify.** The app is still controlled as before, but `player.rs` changed around it. Switch
   devices five times in a row in the Devices tab: Kade now tries again when Spotify answers with a
   server error.
-- **`gh` in a terminal and in a chat.** `which gh` should show Kade's own one. The shell's profile can
-  put Homebrew in front of it, and then it has no effect. `~/.local/bin/gh` is no longer needed if it
-  works.
+- **`gh` in a terminal: open.** Checked with zsh: a login shell reads the profile after Kade sets the PATH,
+  so a profile that adds Homebrew or `~/.local/bin` in front hides Kade's `gh`. Keep the wrapper
+  `~/.local/bin/gh` until this is fixed, because it does the same. Both together work. The PATH has to be set after the
+  profile, for example with a `ZDOTDIR` of Kade's own. Claude's shell can have the same problem.
 - **The DMG.** `script/bundle-mac` now also builds, signs and copies `kade-gh`.
 - **Messages** that said Zed say Kade.
 - **The `kade` command.** "Install CLI" now creates `/usr/local/bin/kade` instead of `zed`. An older `zed`
@@ -380,10 +434,12 @@ Check:
 
 Build:
 
-- **Spotify without the app.** First run a small test: does Spotify's player work in a hidden
-  WKWebView? If it does, write the Mac part of `web_player.rs`, turn on `PLAYS_WITHOUT_APP`, and find
-  out whether the app is installed (`is_app_installed`, always true there now). Everybody logs in once
-  more, because playing needs another permission.
+- **Spotify without the app.** The first test worked: in a hidden WKWebView, opened with
+  `loadHTMLString` and an `https` base address, Spotify's player starts, finds FairPlay and asks for the
+  login. Whether a song plays needs the user's Premium login, with the test in
+  `~/Desktop/Kade-spotify-test`. If it does, write the Mac part of `web_player.rs`, turn on
+  `PLAYS_WITHOUT_APP`, and find out whether the app is installed (`is_app_installed`, always true there
+  now). Everybody logs in once more, because playing needs another permission.
 - **Side chat,** for both systems: built, waiting for the user to try it. Not tried on Windows. The view is
   `conversation_view/side_chat.rs`, the connection `claude_completion/src/side_chat.rs`.
   - It runs the user's `claude` on a copy of the chat that is never saved (`--resume --fork-session
@@ -394,13 +450,11 @@ Build:
     answer.
   - It moves along when the chats go to a window of their own.
 
-Decide:
+Decided by the user, and the same as on Windows now. Not tried in the app on the Mac yet:
 
-- Whether the automatic Claude account runs the user's own Claude Code, as on Windows. That also
-  brings the notice about new versions.
-- Whether a second account also runs on the Node.js that Kade downloads, as on Windows.
-- Whether to build Kade's shortcuts into the Mac version too, instead of copying them from
-  `docs/kade/keymap.json`.
+- The automatic Claude account runs the user's own Claude Code, with the notice about new versions.
+- Other accounts run on the Node.js that Kade downloads.
+- Kade's shortcuts are built in.
 
 ## Fixes to the look
 
