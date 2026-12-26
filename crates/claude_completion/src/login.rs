@@ -198,10 +198,6 @@ impl AddClaudeAccountModal {
             bail!("There is already an account called {name}");
         }
         session::claude_program()?;
-        // On Windows, the accounts run on the Node.js that Kade downloads.
-        if !cfg!(windows) {
-            which::which("npx").context("Another account needs Node.js, which is not installed")?;
-        }
         let config_dir = paths::data_dir().join("claude_accounts").join(folder_name);
         Ok(ClaudeAccount {
             name: name.into(),

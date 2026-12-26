@@ -85,10 +85,9 @@ For example, one Claude for work and one for personal projects. With a single ac
 
 ### Add an account
 
-1. On macOS, install [Node.js](https://nodejs.org), which extra accounts need there.
-2. Click the Claude icon in the status bar and choose **Add Another Claude Account…**.
-3. Type a name, such as Work. It shows as "Claude Work".
-4. Sign in on Claude's own page. Kade never sees your password.
+1. Click the Claude icon in the status bar and choose **Add Another Claude Account…**.
+2. Type a name, such as Work. It shows as "Claude Work".
+3. Sign in on Claude's own page. Kade never sees your password.
 
 Repeat this for as many accounts as you like. The login you already had stays, and is called "Claude".
 

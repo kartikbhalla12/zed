@@ -1235,7 +1235,7 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
         let managed_resources = self.managed_resources.clone();
         let project_environment = self.project_environment.downgrade();
         let registry_id = self.registry_id.clone();
-        let runs_own_claude = cfg!(windows) && *registry_id == *CLAUDE_AGENT_ID;
+        let runs_own_claude = *registry_id == *CLAUDE_AGENT_ID;
         let claude_fs = self.fs.clone();
         // The store reports new adapter versions to whatever sender this agent holds, so give it
         // one that the task below passes on along with new versions of Claude Code.
@@ -1254,12 +1254,10 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
         let settings_env = self.settings_env.clone();
 
         cx.spawn(async move |cx| {
-            let mut env = project_environment
-                .update(cx, |project_environment, cx| {
-                    project_environment.default_environment(cx)
-                })?
-                .await
-                .unwrap_or_default();
+            // Loads in the background while the agent is checked, because both are slow.
+            let env = project_environment.update(cx, |project_environment, cx| {
+                project_environment.default_environment(cx)
+            })?;
 
             let install_dir = paths::external_agents_dir()
                 .join("registry")
@@ -1276,11 +1274,11 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
                 .ensure_installed(install_dir, fs, &managed_resources, bill, cx)
                 .await?;
 
+            let mut env = env.await.unwrap_or_default();
             env.extend(node_runtime::npm_command_env(&installed.node_binary));
             env.extend(distribution_env);
             env.extend(extra_env);
             env.extend(settings_env);
-            // The Mac still runs the adapter's own copy here.
             if runs_own_claude {
                 let executable =
                     ClaudeExecutable::configure(claude_fs.as_ref(), &mut env, paths::home_dir())
@@ -1369,16 +1367,38 @@ impl ExternalAgentServer for LocalCustomAgent {
         let fs = self.fs.clone();
         let new_version_available_tx = self.new_version_available_tx.take();
         cx.spawn(async move |cx| {
-            let mut env = project_environment
-                .update(cx, |project_environment, cx| {
-                    project_environment.default_environment(cx)
-                })?
-                .await
-                .unwrap_or_default();
+            // Loads in the background while the adapter is checked, because both are slow.
+            let env = project_environment.update(cx, |project_environment, cx| {
+                project_environment.default_environment(cx)
+            })?;
+            let is_claude = is_claude_adapter(&command);
+            // Accounts work without Node.js this way. `npx` is also a script on Windows, which
+            // the default script policy blocks.
+            let adapter = match claude_adapter_package(&command) {
+                Some((package, package_args)) => {
+                    // Not the folder of the automatic account, which can need another version.
+                    let install_dir = paths::external_agents_dir()
+                        .join("custom")
+                        .join("npx")
+                        .join(sanitize_path_component(CLAUDE_AGENT_ID));
+                    let bill = managed_resources::ResourceExecutionBill {
+                        root: managed_resources::ExecutionBillRoot::AgentServer {
+                            name: CLAUDE_AGENT_ID.into(),
+                        },
+                        reasoning: vec!["Set up the Claude agent".into()],
+                        source: Some(project_environment.entity_id()),
+                    };
+                    let installed = bounded_npm_package_spec(&package)?
+                        .ensure_installed(install_dir, fs.clone(), &managed_resources, bill, cx)
+                        .await?;
+                    Some((installed, package_args))
+                }
+                None => None,
+            };
+            let mut env = env.await.unwrap_or_default();
             env.extend(command.env.take().unwrap_or_default());
             env.extend(extra_env);
-            let adapter_fs = fs.clone();
-            let claude_executable = if is_claude_adapter(&command) {
+            let claude_executable = if is_claude {
                 ClaudeExecutable::configure(fs.as_ref(), &mut env, paths::home_dir()).await
             } else {
                 None
@@ -1395,26 +1415,7 @@ impl ExternalAgentServer for LocalCustomAgent {
                 ))
                 .detach();
             }
-            // Accounts work without Node.js this way. `npx` is also a script on Windows, which
-            // the default script policy blocks.
-            if cfg!(windows)
-                && let Some((package, package_args)) = claude_adapter_package(&command)
-            {
-                // Not the folder of the automatic account, which can need another version.
-                let install_dir = paths::external_agents_dir()
-                    .join("custom")
-                    .join("npx")
-                    .join(sanitize_path_component(CLAUDE_AGENT_ID));
-                let bill = managed_resources::ResourceExecutionBill {
-                    root: managed_resources::ExecutionBillRoot::AgentServer {
-                        name: CLAUDE_AGENT_ID.into(),
-                    },
-                    reasoning: vec!["Set up the Claude agent".into()],
-                    source: Some(project_environment.entity_id()),
-                };
-                let installed = bounded_npm_package_spec(&package)?
-                    .ensure_installed(install_dir, adapter_fs, &managed_resources, bill, cx)
-                    .await?;
+            if let Some((installed, package_args)) = adapter {
                 for (name, value) in node_runtime::npm_command_env(&installed.node_binary) {
                     // Windows ignores the case, so `Path` and `PATH` would be the same variable.
                     if !env
